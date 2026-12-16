@@ -1,31 +1,38 @@
 // SofIpc.hpp - SOF IPC3 wire structs for the Redrix (Alder Lake) port.
 //
-// Layouts are copied from the Linux kernel headers that drive this very
-// firmware (sound/sof/topology.h, dai.h, dai-intel.h, header.h, stream.h,
-// IPC3 ABI 3.22/3.23).  They are kept free of IOKit so the same header is
-// compiled into the kext and into the host-side unit test (tests/host).
+// Layouts taken from the BTF of the running Linux kernel (7.0.0-48-generic on
+// this Redrix, /sys/kernel/btf/snd_sof + snd_sof_intel_hda_common) - i.e. the
+// exact structs that drive this firmware today.  They are kept free of IOKit
+// so the same header is compiled into the kext and the host-side unit test.
 //
-// Sizes (verified by the host test):
-//   sof_ipc_comp_host      76     sof_ipc_comp_dai       80
-//   sof_ipc_buffer         44     sof_ipc_pipe_new       48
-//   sof_ipc_dai_ssp_params 64     sof_ipc_dai_dmic_params 184
-//   sof_ipc_dai_config    236 (union at offset 52)
+// Sizes verified against that BTF:
+//   sof_ipc_hdr                4  (size only)   sof_ipc_cmd_hdr        8
+//   sof_ipc_comp_host         76  sof_ipc_comp_dai       80
+//   sof_ipc_buffer            44  sof_ipc_pipe_new       48
+//   sof_ipc_dai_ssp_params    60  sof_ipc_dai_dmic_params 164
+//   sof_ipc_dai_config       216  (union at offset 52)
+//   sof_ipc_pcm_params       108  sof_ipc_stream_params   84
+//   sof_ipc_host_buffer       28
 //
-// NOTE: the C1030/CmlSOFAudio project hard-coded an older ABI vintage
-// (216-byte DAI_CONFIG, union at 48; and 112-byte hand-built messages).
-// This firmware (sof-adl 2.2.0, ABI 3.22.1) uses the layout below.
+// NOTE: CmlSOFAudio (C1030) assumed an 8-byte nested header
+// (sof_ipc_dai_ssp_params 64, dmic 184, host_buffer 32, pcm_params 116, and
+// 236-byte DAI_CONFIG).  The kernel driving Redrix uses a 4-byte nested
+// `sof_ipc_hdr` (size only), which is what the DSP parses.
 
 #ifndef RedrixSofIpc_hpp
 #define RedrixSofIpc_hpp
 
 #include <stdint.h>
+#include <stddef.h>
 
 #define SOF_PACKED __attribute__((packed))
 
 // ---------------------------------------------------------------------------
-// message header / reply
+// message headers / reply
+//   sof_ipc_hdr     -> nested object header (size only)
+//   sof_ipc_cmd_hdr -> top level command header (size + cmd)
 // ---------------------------------------------------------------------------
-struct sof_ipc_hdr      { uint32_t size; uint32_t cmd; } SOF_PACKED;
+struct sof_ipc_hdr      { uint32_t size; } SOF_PACKED;
 struct sof_ipc_cmd_hdr  { uint32_t size; uint32_t cmd; } SOF_PACKED;
 struct sof_ipc_reply    { struct sof_ipc_hdr hdr; int32_t error; } SOF_PACKED;
 
@@ -264,8 +271,52 @@ struct sof_ipc_dai_config {
 } SOF_PACKED;
 
 // ---------------------------------------------------------------------------
+// PCM params (STREAM_PCM_PARAMS, 0x60010000)
+// ---------------------------------------------------------------------------
+struct sof_ipc_host_buffer {
+    struct sof_ipc_hdr hdr;
+    uint32_t phy_addr;
+    uint32_t pages;
+    uint32_t size;
+    uint32_t reserved[3];
+} SOF_PACKED;
+
+#define SOF_IPC_MAX_CHANNELS 8
+#define SOF_IPC_BUFFER_INTERLEAVED 0
+
+struct sof_ipc_stream_params {
+    struct sof_ipc_hdr hdr;
+    struct sof_ipc_host_buffer buffer;
+    uint32_t direction;
+    uint32_t frame_fmt;
+    uint32_t buffer_fmt;
+    uint32_t rate;
+    uint16_t stream_tag;
+    uint16_t channels;
+    uint16_t sample_valid_bytes;
+    uint16_t sample_container_bytes;
+    uint32_t host_period_bytes;
+    uint16_t no_stream_position;
+    uint8_t  cont_update_posn;
+    uint8_t  reserved0;
+    int16_t  ext_data_length;
+    uint8_t  reserved[2];
+    uint16_t chmap[SOF_IPC_MAX_CHANNELS];
+} SOF_PACKED;
+
+struct sof_ipc_pcm_params {
+    struct sof_ipc_cmd_hdr hdr;
+    uint32_t comp_id;
+    uint32_t flags;
+    uint32_t reserved[2];
+    struct sof_ipc_stream_params params;
+} SOF_PACKED;
+
+// ---------------------------------------------------------------------------
 // compile-time layout checks (the build fails if a struct drifts)
 // ---------------------------------------------------------------------------
+static_assert(sizeof(struct sof_ipc_hdr) == 4, "sof_ipc_hdr");
+static_assert(sizeof(struct sof_ipc_cmd_hdr) == 8, "sof_ipc_cmd_hdr");
 static_assert(sizeof(struct sof_ipc_comp) == 28, "sof_ipc_comp");
 static_assert(sizeof(struct sof_ipc_comp_config) == 36, "sof_ipc_comp_config");
 static_assert(sizeof(struct sof_ipc_buffer) == 44, "sof_ipc_buffer");
@@ -274,10 +325,14 @@ static_assert(sizeof(struct sof_ipc_comp_dai) == 80, "sof_ipc_comp_dai");
 static_assert(sizeof(struct sof_ipc_pipe_new) == 48, "sof_ipc_pipe_new");
 static_assert(sizeof(struct sof_ipc_pipe_ready) == 12, "sof_ipc_pipe_ready");
 static_assert(sizeof(struct sof_ipc_pipe_comp_connect) == 16, "sof_ipc_pipe_comp_connect");
-static_assert(sizeof(struct sof_ipc_dai_ssp_params) == 64, "sof_ipc_dai_ssp_params");
-static_assert(sizeof(struct sof_ipc_dai_dmic_pdm_ctrl) == 28, "pdm_ctrl");
-static_assert(sizeof(struct sof_ipc_dai_dmic_params) == 184, "sof_ipc_dai_dmic_params");
-static_assert(sizeof(struct sof_ipc_dai_config) == 236, "sof_ipc_dai_config");
+static_assert(sizeof(struct sof_ipc_dai_ssp_params) == 60, "sof_ipc_dai_ssp_params");
+static_assert(sizeof(struct sof_ipc_dai_dmic_pdm_ctrl) == 24, "pdm_ctrl");
+static_assert(sizeof(struct sof_ipc_dai_dmic_params) == 164, "sof_ipc_dai_dmic_params");
+static_assert(sizeof(struct sof_ipc_dai_config) == 216, "sof_ipc_dai_config");
+static_assert(sizeof(struct sof_ipc_host_buffer) == 28, "sof_ipc_host_buffer");
+static_assert(sizeof(struct sof_ipc_stream_params) == 84, "sof_ipc_stream_params");
+static_assert(sizeof(struct sof_ipc_pcm_params) == 108, "sof_ipc_pcm_params");
+static_assert(offsetof(struct sof_ipc_dai_config, u) == 52, "dai_config union offset");
 
 // ---------------------------------------------------------------------------
 // message builders (shared by the kext and the host-side unit test)
@@ -397,6 +452,33 @@ static inline void sof_dai_config_dmic_init(struct sof_ipc_dai_config *c)
     c->format = SOF_DAI_FMT_PDM;
     c->group_id = 0;
     c->flags = SOF_DAI_CONFIG_FLAGS_HW_PARAMS;
+}
+
+// STREAM_PCM_PARAMS: 108-byte message, params.hdr.size = 84
+static inline void sof_pcm_params_init(struct sof_ipc_pcm_params *m,
+        uint32_t comp_id, uint32_t direction, uint32_t frame_fmt,
+        uint16_t stream_tag, uint16_t channels, uint16_t sample_bytes,
+        uint32_t phy_addr, uint32_t pages, uint32_t buffer_size,
+        uint32_t host_period_bytes)
+{
+    *m = (struct sof_ipc_pcm_params){};
+    m->hdr.size = (uint32_t)sizeof(*m);
+    m->hdr.cmd  = SOF_IPC_CMD_STREAM_PCM_PARAMS;
+    m->comp_id  = comp_id;
+    m->params.hdr.size = (uint32_t)sizeof(m->params);
+    m->params.buffer.phy_addr = phy_addr;
+    m->params.buffer.pages = pages;
+    m->params.buffer.size = buffer_size;
+    m->params.direction = direction;
+    m->params.frame_fmt = frame_fmt;
+    m->params.buffer_fmt = SOF_IPC_BUFFER_INTERLEAVED;
+    m->params.rate = 48000;
+    m->params.stream_tag = stream_tag;
+    m->params.channels = channels;
+    m->params.sample_valid_bytes = sample_bytes;
+    m->params.sample_container_bytes = sample_bytes;
+    m->params.host_period_bytes = host_period_bytes;
+    m->params.no_stream_position = 1;
 }
 
 #endif // RedrixSofIpc_hpp

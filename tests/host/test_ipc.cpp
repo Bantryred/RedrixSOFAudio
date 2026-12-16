@@ -33,15 +33,21 @@ static void test_layout(void)
     printf("sizeof(sof_ipc_dai_config)     = %zu, union offset = %zu\n",
            sizeof(struct sof_ipc_dai_config), offsetof(struct sof_ipc_dai_config, u));
 
+    CHECK_EQ(sizeof(struct sof_ipc_hdr), 4);
+    CHECK_EQ(sizeof(struct sof_ipc_cmd_hdr), 8);
     CHECK_EQ(sizeof(struct sof_ipc_comp_host), 76);
     CHECK_EQ(sizeof(struct sof_ipc_comp_dai), 80);
     CHECK_EQ(sizeof(struct sof_ipc_buffer), 44);
     CHECK_EQ(sizeof(struct sof_ipc_pipe_new), 48);
     CHECK_EQ(sizeof(struct sof_ipc_pipe_ready), 12);
     CHECK_EQ(sizeof(struct sof_ipc_pipe_comp_connect), 16);
-    CHECK_EQ(sizeof(struct sof_ipc_dai_ssp_params), 64);
-    CHECK_EQ(sizeof(struct sof_ipc_dai_dmic_params), 184);
-    CHECK_EQ(sizeof(struct sof_ipc_dai_config), 236);
+    CHECK_EQ(sizeof(struct sof_ipc_dai_ssp_params), 60);
+    CHECK_EQ(sizeof(struct sof_ipc_dai_dmic_pdm_ctrl), 24);
+    CHECK_EQ(sizeof(struct sof_ipc_dai_dmic_params), 164);
+    CHECK_EQ(sizeof(struct sof_ipc_dai_config), 216);
+    CHECK_EQ(sizeof(struct sof_ipc_host_buffer), 28);
+    CHECK_EQ(sizeof(struct sof_ipc_stream_params), 84);
+    CHECK_EQ(sizeof(struct sof_ipc_pcm_params), 108);
     CHECK_EQ(offsetof(struct sof_ipc_dai_config, u), 52);
 
     // field offsets inside sof_ipc_dai_config (what the DSP parses)
@@ -50,15 +56,30 @@ static void test_layout(void)
     CHECK_EQ(offsetof(struct sof_ipc_dai_config, format), 16);
     CHECK_EQ(offsetof(struct sof_ipc_dai_config, group_id), 18);
     CHECK_EQ(offsetof(struct sof_ipc_dai_config, flags), 19);
-    CHECK_EQ(offsetof(struct sof_ipc_dai_config, u.ssp.mclk_id), 52 + 10);
-    CHECK_EQ(offsetof(struct sof_ipc_dai_config, u.ssp.mclk_rate), 52 + 12);
-    CHECK_EQ(offsetof(struct sof_ipc_dai_config, u.ssp.fsync_rate), 52 + 16);
-    CHECK_EQ(offsetof(struct sof_ipc_dai_config, u.ssp.bclk_rate), 52 + 20);
-    CHECK_EQ(offsetof(struct sof_ipc_dai_config, u.ssp.tdm_slots), 52 + 24);
-    CHECK_EQ(offsetof(struct sof_ipc_dai_config, u.ssp.sample_valid_bits), 52 + 36);
-    CHECK_EQ(offsetof(struct sof_ipc_dai_config, u.ssp.clks_control), 52 + 52);
-    CHECK_EQ(offsetof(struct sof_ipc_dai_config, u.dmic.pdm[0]), 52 + 72);
-    CHECK_EQ(offsetof(struct sof_ipc_dai_config, u.dmic.pdm[1]), 52 + 72 + 28);
+    CHECK_EQ(offsetof(struct sof_ipc_dai_config, u.ssp.reserved1), 52 + 4);
+    CHECK_EQ(offsetof(struct sof_ipc_dai_config, u.ssp.mclk_id), 52 + 6);
+    CHECK_EQ(offsetof(struct sof_ipc_dai_config, u.ssp.mclk_rate), 52 + 8);
+    CHECK_EQ(offsetof(struct sof_ipc_dai_config, u.ssp.fsync_rate), 52 + 12);
+    CHECK_EQ(offsetof(struct sof_ipc_dai_config, u.ssp.bclk_rate), 52 + 16);
+    CHECK_EQ(offsetof(struct sof_ipc_dai_config, u.ssp.tdm_slots), 52 + 20);
+    CHECK_EQ(offsetof(struct sof_ipc_dai_config, u.ssp.rx_slots), 52 + 24);
+    CHECK_EQ(offsetof(struct sof_ipc_dai_config, u.ssp.tx_slots), 52 + 28);
+    CHECK_EQ(offsetof(struct sof_ipc_dai_config, u.ssp.sample_valid_bits), 52 + 32);
+    CHECK_EQ(offsetof(struct sof_ipc_dai_config, u.ssp.clks_control), 52 + 48);
+    CHECK_EQ(offsetof(struct sof_ipc_dai_config, u.dmic.pdm[0]), 52 + 68);
+    CHECK_EQ(offsetof(struct sof_ipc_dai_config, u.dmic.pdm[1]), 52 + 68 + 24);
+
+    // PCM_PARAMS offsets
+    CHECK_EQ(offsetof(struct sof_ipc_pcm_params, comp_id), 8);
+    CHECK_EQ(offsetof(struct sof_ipc_pcm_params, params), 24);
+    CHECK_EQ(offsetof(struct sof_ipc_pcm_params, params.buffer), 28);
+    CHECK_EQ(offsetof(struct sof_ipc_pcm_params, params.buffer.phy_addr), 32);
+    CHECK_EQ(offsetof(struct sof_ipc_pcm_params, params.direction), 56);
+    CHECK_EQ(offsetof(struct sof_ipc_pcm_params, params.frame_fmt), 60);
+    CHECK_EQ(offsetof(struct sof_ipc_pcm_params, params.rate), 68);
+    CHECK_EQ(offsetof(struct sof_ipc_pcm_params, params.stream_tag), 72);
+    CHECK_EQ(offsetof(struct sof_ipc_pcm_params, params.host_period_bytes), 80);
+    CHECK_EQ(offsetof(struct sof_ipc_pcm_params, params.no_stream_position), 84);
 }
 
 static void test_topology_messages(void)
@@ -134,7 +155,7 @@ static void test_dai_config(void)
     s0.u.ssp.mclk_direction = 1;
     s0.u.ssp.clks_control = SOF_SSP_CLKCTRL_BCLK_ES;
 
-    CHECK_EQ(s0.hdr.size, 236);
+    CHECK_EQ(s0.hdr.size, 216);
     CHECK_EQ(s0.hdr.cmd, 0x80010000);
     CHECK_EQ(s0.type, 1);
     CHECK_EQ(s0.dai_index, 0);
@@ -188,10 +209,48 @@ static void test_dai_config(void)
     dm.u.dmic.pdm[1].enable_mic_a = 1;
     dm.u.dmic.pdm[1].enable_mic_b = 1;
 
-    CHECK_EQ(dm.hdr.size, 236);
+    CHECK_EQ(dm.hdr.size, 216);
     CHECK_EQ(dm.type, 2);
     CHECK_EQ(dm.format, 6);
     CHECK_EQ(dm.flags, 1);
+}
+
+static void test_pcm_params(void)
+{
+    struct sof_ipc_pcm_params pcm;
+    sof_pcm_params_init(&pcm, 11 /*host comp*/, SOF_IPC_STREAM_PLAYBACK,
+                        SOF_IPC_FRAME_S16_LE, 1 /*tag*/, 2 /*ch*/, 2 /*bytes*/,
+                        0x12345000u, 16 /*pages*/, 65536 /*size*/, 16384 /*period*/);
+
+    CHECK_EQ(pcm.hdr.size, 108);
+    CHECK_EQ(pcm.hdr.cmd, 0x60010000u);
+    CHECK_EQ(pcm.comp_id, 11);
+    CHECK_EQ(pcm.flags, 0);
+    CHECK_EQ(pcm.params.hdr.size, 84);
+    CHECK_EQ(pcm.params.buffer.hdr.size, 0);
+    CHECK_EQ(pcm.params.buffer.phy_addr, 0x12345000u);
+    CHECK_EQ(pcm.params.buffer.pages, 16);
+    CHECK_EQ(pcm.params.buffer.size, 65536);
+    CHECK_EQ(pcm.params.direction, 0);
+    CHECK_EQ(pcm.params.frame_fmt, 0);
+    CHECK_EQ(pcm.params.buffer_fmt, 0);
+    CHECK_EQ(pcm.params.rate, 48000);
+    CHECK_EQ(pcm.params.stream_tag, 1);
+    CHECK_EQ(pcm.params.channels, 2);
+    CHECK_EQ(pcm.params.sample_valid_bytes, 2);
+    CHECK_EQ(pcm.params.sample_container_bytes, 2);
+    CHECK_EQ(pcm.params.host_period_bytes, 16384);
+    CHECK_EQ(pcm.params.no_stream_position, 1);
+
+    // byte view: hdr.size at 0, hdr.cmd at 4, params.hdr.size at 24
+    unsigned char *p = (unsigned char *)&pcm;
+    CHECK_EQ(p[0], 108);
+    CHECK_EQ(p[1], 0);
+    CHECK_EQ(p[4], 0x00);
+    CHECK_EQ(p[5], 0x00);
+    CHECK_EQ(p[6], 0x01);
+    CHECK_EQ(p[7], 0x60);
+    CHECK_EQ(p[24], 84);
 }
 
 static void test_codec_tables(void)
@@ -227,6 +286,7 @@ int main(void)
     test_layout();
     test_topology_messages();
     test_dai_config();
+    test_pcm_params();
     test_codec_tables();
 
     if (g_fail) {

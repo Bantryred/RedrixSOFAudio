@@ -191,42 +191,7 @@ extern "C" const unsigned long long sof_fw_size;
 #define SOF_IPC_REGION_DOWNBOX  0
 #define SOF_IPC_REGION_UPBOX    1
 
-// SOF IPC message structs (matching SOF ABI 3.x, include/sound/sof/stream.h)
-struct sof_ipc_host_buffer {
-    UInt32 hdr_size;
-    UInt32 phy_addr;
-    UInt32 pages;
-    UInt32 size;
-    UInt32 reserved[3];
-} __attribute__((packed));
-
-struct sof_ipc_pcm_params {
-    UInt32 hdr_size;      // = sizeof(sof_ipc_pcm_params)
-    UInt32 hdr_cmd;       // = 0x60010000 (STREAM_PCM_PARAMS)
-    UInt32 comp_id;
-    UInt32 flags;
-    UInt32 reserved[2];
-    // stream_params:
-    UInt32 params_size;   // = 84
-    struct sof_ipc_host_buffer buffer;
-    UInt32 direction;
-    UInt32 frame_fmt;
-    UInt32 buffer_fmt;
-    UInt32 rate;
-    UInt16 stream_tag;
-    UInt16 channels;
-    UInt16 sample_valid_bytes;
-    UInt16 sample_container_bytes;
-    UInt32 host_period_bytes;
-    UInt16 no_stream_position;
-    UInt8  cont_update_posn;
-    UInt8  reserved0;
-    SInt16 ext_data_length;
-    UInt8  reserved1[2];
-    UInt16 chmap[8];
-} __attribute__((packed));
-
-// Pipeline component IDs
+// SOF IPC message structs: see SofIpc.hpp (sof_ipc_pcm_params, sof_ipc_dai_config, ...)
 // PCM_PARAMS (sof_ipc_pcm_params) frame format / direction field values
 #define FRAME_S16    0
 #define FRAME_S32    2
@@ -1295,7 +1260,7 @@ bool RedrixSOFAudioDevice::initDSP() {
                 buildPlayback(pipeHp,  0 /*SSP0*/, SOF_IPC_FRAME_S24_4LE);  // RT5682S
                 buildDmicCapture(pipeDmic);                                  // DMIC
 
-                // ==================== DAI_CONFIG (236 bytes) ====================
+                // ============ DAI_CONFIG (216 bytes, union @52, ssp 60) ============
                 // SSP0 -> RT5682S : I2S, 24 bit, 2 slots, mclk 19.2M, bclk 2.4M
                 { struct sof_ipc_dai_config dc;
                   sof_dai_config_ssp_init(&dc, 0, SOF_DAI_FMT_I2S | SOF_DAI_FMT_CBC_CFC);
@@ -1801,25 +1766,13 @@ IOReturn RedrixSOFAudioDevice::startPlaybackGated() {
     }
     UInt32 activeHost = useHeadphone ? PIPE_HP_HOST : PIPE_SPK_HOST;
 
-    // Step 4: PCM_PARAMS IPC
-    { struct sof_ipc_pcm_params pcm = {};
-      pcm.hdr_size = sizeof(pcm);
-      pcm.hdr_cmd  = 0x60010000;
-      pcm.comp_id  = activeHost;
-      pcm.params_size = 84;
-      pcm.buffer.hdr_size = 0;
-      pcm.buffer.phy_addr = (UInt32)(sharedDmaBuf->getPhysicalAddress() & 0xFFFFFFFF);
-      pcm.buffer.pages = kRedrixSOF_BufferSize / PAGE_SIZE;
-      pcm.buffer.size = kRedrixSOF_BufferSize;
-      pcm.direction = DIR_PLAYBACK;
-      pcm.frame_fmt = FRAME_S16;
-      pcm.rate = 48000;
-      pcm.stream_tag = (UInt16)sTag;
-      pcm.channels = 2;
-      pcm.sample_valid_bytes = 2;
-      pcm.sample_container_bytes = 2;
-      pcm.host_period_bytes = 16384;
-      pcm.no_stream_position = 1;
+    // Step 4: PCM_PARAMS IPC (108-byte STREAM_PCM_PARAMS, params.hdr.size = 84)
+    { struct sof_ipc_pcm_params pcm;
+      sof_pcm_params_init(&pcm, activeHost, DIR_PLAYBACK, FRAME_S16,
+                          (uint16_t)sTag, 2 /*channels*/, 2 /*bytes*/,
+                          (uint32_t)(sharedDmaBuf->getPhysicalAddress() & 0xFFFFFFFF),
+                          kRedrixSOF_BufferSize / PAGE_SIZE, kRedrixSOF_BufferSize,
+                          hostPeriodBytes);
       volatile UInt8 *ob = dspBase + outboxOff;
       for (UInt32 i = 0; i < sizeof(pcm); i += 4) wr32(ob, i, *(UInt32*)((UInt8*)&pcm + i));
       wr32(dspBase, IPC_HIPCIDR, IPC_BUSY);
@@ -1959,24 +1912,13 @@ IOReturn RedrixSOFAudioDevice::startCaptureGated() {
     wr8(hdaBase, capSd + 2, (UInt8)((capTag & 0xF) << 4));
     wr8(hdaBase, capSd, rd8(hdaBase, capSd) | SD_CTL_IOCE | 0x08 | 0x10);
 
-    // PCM_PARAMS for capture
-    { struct sof_ipc_pcm_params pcm = {};
-      pcm.hdr_size = sizeof(pcm);
-      pcm.hdr_cmd  = 0x60010000;
-      pcm.comp_id  = PIPE_DMIC_HOST;
-      pcm.params_size = 84;
-      pcm.buffer.hdr_size = 0;
-      pcm.buffer.phy_addr = (UInt32)(capDmaBuf->getPhysicalAddress() & 0xFFFFFFFF);
-      pcm.buffer.pages = numBdl;
-      pcm.buffer.size = kRedrixSOF_CapBufferSize;
-      pcm.direction = DIR_CAPTURE;
-      pcm.frame_fmt = FRAME_S32;
-      pcm.rate = 48000;
-      pcm.stream_tag = (UInt16)capTag;
-      pcm.channels = kRedrixSOF_CapChannels;  // 4 (Linux confirmed)
-      pcm.sample_valid_bytes = 4;
-      pcm.sample_container_bytes = 4;
-      pcm.host_period_bytes = kRedrixSOF_CapBufferSize / 4;  // 4 periods per buffer
+    // PCM_PARAMS for capture (108-byte STREAM_PCM_PARAMS)
+    { struct sof_ipc_pcm_params pcm;
+      sof_pcm_params_init(&pcm, PIPE_DMIC_HOST, DIR_CAPTURE, FRAME_S32,
+                          (uint16_t)capTag, kRedrixSOF_CapChannels /*4*/, 4 /*bytes*/,
+                          (uint32_t)(capDmaBuf->getPhysicalAddress() & 0xFFFFFFFF),
+                          numBdl, kRedrixSOF_CapBufferSize,
+                          kRedrixSOF_CapBufferSize / 4);  // 4 periods per buffer
       volatile UInt8 *ob = dspBase + outboxOff;
       for (UInt32 i = 0; i < sizeof(pcm); i += 4) wr32(ob, i, *(UInt32*)((UInt8*)&pcm + i));
       wr32(dspBase, IPC_HIPCIDR, IPC_BUSY);
