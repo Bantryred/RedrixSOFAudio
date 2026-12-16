@@ -46,7 +46,7 @@
 			<key>IOProviderClass</key>
 			<string>IOPCIDevice</string>
 			<key>IOPCIMatch</key>
-			<string>0x02c88086</string>
+			<string>0x51c88086</string>
 			<key>IOProbeScore</key>
 			<integer>5000</integer>
 			<key>IOUserClientClass</key>

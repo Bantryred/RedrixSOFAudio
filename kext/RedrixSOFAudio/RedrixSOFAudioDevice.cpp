@@ -123,7 +123,17 @@ extern "C" const unsigned long long sof_fw_size;
 // PCI Config registers
 #define PCI_TCSEL           0x44    // Traffic Class Select
 
-// DesignWare I2C controller registers (BAR0 of PCI 8086:02c5)
+// ---------------------------------------------------------------------------
+// Redrix (HP Elite Dragonfly Chromebook, Alder Lake) hardware ids
+//   audio function : 00:1f.3  8086:51c8   (HDA + SOF DSP: BAR0 / BAR4)
+//   codec I2C bus  : 00:15.0  8086:51e8   (LPSS I2C0, DesignWare)
+//   on that bus    : RT5682S @0x1A  +  4 x MAX98390 @0x3A/0x3B/0x38/0x39
+// ---------------------------------------------------------------------------
+#define REDRIX_PCI_VID      0x8086
+#define REDRIX_PCI_DID      0x51c8
+#define REDRIX_I2C_DID      0x51e8
+
+// DesignWare I2C controller registers (BAR0 of PCI 8086:51e8)
 #define DW_IC_CON           0x00
 #define DW_IC_TAR           0x04
 #define DW_IC_DATA_CMD      0x10
@@ -144,11 +154,22 @@ extern "C" const unsigned long long sof_fw_size;
 #define DW_IC_DATA_CMD_READ    0x0100   // read command
 #define DW_IC_DATA_CMD_STOP    0x0200   // stop after this byte
 #define DW_IC_DATA_CMD_RESTART 0x0400   // restart before this byte
+#define DW_IC_RAW_TX_ABRT   (1U << 6)   // RAW_INTR_STAT: TX abort
 
-// RT5682 I2C address and key registers
-#define RT5682_I2C_ADDR     0x1A
-#define RT5682_DEVICE_ID    0x00FF
-#define RT5682_RESET        0x0000
+// RT5682S I2C address and key registers (16-bit reg / 16-bit value)
+#define RT5682S_I2C_ADDR    0x1A
+#define RT5682S_DEVICE_ID   0x00FF
+#define RT5682S_ID_VALUE    0x6749
+#define RT5682S_RESET       0x0000
+
+// MAX98390 (4 smart speaker amps; 16-bit reg / 8-bit value)
+#define MAX98390_ADDR_WOOFER_R  0x3A    // MXW0  Right  woofer
+#define MAX98390_ADDR_WOOFER_L  0x3B    // MXW1  Left   woofer
+#define MAX98390_ADDR_TWEETER_R 0x38    // MXW2  Tweeter Right
+#define MAX98390_ADDR_TWEETER_L 0x39    // MXW3  Tweeter Left
+#define MAX98390_NUM_AMPS       4
+#define MAX98390_REV_ID_REG     0x24FF
+#define MAX98390_REV_ID_VALUE   0x42
 
 // SRAM
 #define SRAM_WIN(n)         (0x80000 + (n) * 0x20000)
@@ -322,8 +343,8 @@ IOService *RedrixSOFAudioDevice::probe(IOService *provider, SInt32 *score) {
     if (!IOService::probe(provider, score)) return nullptr;
     IOPCIDevice *pci = OSDynamicCast(IOPCIDevice, provider);
     if (!pci) return nullptr;
-    if (pci->configRead16(kIOPCIConfigVendorID) != 0x8086 ||
-        pci->configRead16(kIOPCIConfigDeviceID) != 0x02c8) return nullptr;
+    if (pci->configRead16(kIOPCIConfigVendorID) != REDRIX_PCI_VID ||
+        pci->configRead16(kIOPCIConfigDeviceID) != REDRIX_PCI_DID) return nullptr;
     return this;
 }
 
