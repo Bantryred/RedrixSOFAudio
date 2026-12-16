@@ -1,7 +1,7 @@
-# CmlSOFAudio kext Makefile
+# RedrixSOFAudio kext Makefile
 # Cross-compile from arm64 (M1 Mac) to x86_64 (Hackintosh)
 
-KEXT_NAME = CmlSOFAudio
+KEXT_NAME = RedrixSOFAudio
 KEXT_BUNDLE = $(KEXT_NAME).kext
 
 # SDK and toolchain
@@ -54,7 +54,7 @@ LDFLAGS = \
 
 # Source files
 SRCDIR = $(KEXT_NAME)
-SRCS = $(SRCDIR)/CmlSOFAudioDevice.cpp
+SRCS = $(SRCDIR)/RedrixSOFAudioDevice.cpp
 OBJS = $(SRCS:.cpp=.o) $(SRCDIR)/sof_firmware_embed.o
 
 # Build targets

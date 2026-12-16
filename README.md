@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="docs/banner.svg" alt="CmlSOFAudio — macOS SOF audio driver for the HP Chromebook C1030" width="760">
+  <img src="docs/banner.svg" alt="RedrixSOFAudio — macOS SOF audio driver for the HP Chromebook C1030" width="760">
 </p>
 
-# CmlSOFAudio
+# RedrixSOFAudio
 
 A macOS audio driver for the **HP Chromebook C1030** (codename *Jinlon*,
 Intel Comet Lake) running as a Hackintosh. It drives the machine's Intel **SOF**
@@ -36,11 +36,11 @@ SOF IPC sequences from the open-source Linux SOF stack.
 
 Two components, mirroring how CoreAudio expects a driver to be layered:
 
-- **`kext/`** — `CmlSOFAudio.kext`, a kernel driver (IOKit/IOService). Boots the
+- **`kext/`** — `RedrixSOFAudio.kext`, a kernel driver (IOKit/IOService). Boots the
   SOF DSP, loads the firmware, sets up the HDA DMA + SOF IPC pipelines, and does
   the I²C codec initialization (RT5682). The SOF firmware is embedded into the
   kext binary at build time.
-- **`plugin/`** — `CmlSOFAudioPlugin.driver`, a CoreAudio **AudioServerPlugIn**
+- **`plugin/`** — `RedrixSOFAudioPlugin.driver`, a CoreAudio **AudioServerPlugIn**
   (HAL plugin, user space) derived from Apple's *NullAudio* sample. It exposes the
   device to CoreAudio and talks to the kext over an `IOUserClient` + shared memory.
 
@@ -55,8 +55,8 @@ Two components, mirroring how CoreAudio expects a driver to be layered:
 ## Build
 
 ```sh
-make -C kext        # -> kext/CmlSOFAudio.kext
-make -C plugin      # -> plugin/CmlSOFAudioPlugin.driver
+make -C kext        # -> kext/RedrixSOFAudio.kext
+make -C plugin      # -> plugin/RedrixSOFAudioPlugin.driver
 ```
 
 Prebuilt binaries are attached to each GitHub **Release**.
@@ -69,15 +69,15 @@ Prebuilt binaries are attached to each GitHub **Release**.
 sudo ./install.sh
 ```
 
-It installs the HAL plugin, mounts your EFI partition and copies `CmlSOFAudio.kext`
+It installs the HAL plugin, mounts your EFI partition and copies `RedrixSOFAudio.kext`
 into `EFI/OC/Kexts/`, and restarts `coreaudiod`. It does **not** edit `config.plist`
 — add the kext under `Kernel → Add` yourself, then reboot.
 
 **Manual:**
 
-1. **Kext** — copy `CmlSOFAudio.kext` to `EFI/OC/Kexts/`, add it under
+1. **Kext** — copy `RedrixSOFAudio.kext` to `EFI/OC/Kexts/`, add it under
    `Kernel → Add` in `config.plist`, reboot.
-2. **HAL plugin** — `sudo cp -R plugin/CmlSOFAudioPlugin.driver /Library/Audio/Plug-Ins/HAL/`
+2. **HAL plugin** — `sudo cp -R plugin/RedrixSOFAudioPlugin.driver /Library/Audio/Plug-Ins/HAL/`
    then `sudo launchctl kickstart -kp system/com.apple.audio.coreaudiod`
    (or `make -C plugin install`).
 
@@ -90,9 +90,9 @@ into `EFI/OC/Kexts/`, and restarts `coreaudiod`. It does **not** edit `config.pl
 ## Uninstall
 
 ```sh
-sudo rm -rf /Library/Audio/Plug-Ins/HAL/CmlSOFAudioPlugin.driver
+sudo rm -rf /Library/Audio/Plug-Ins/HAL/RedrixSOFAudioPlugin.driver
 sudo launchctl kickstart -kp system/com.apple.audio.coreaudiod
-# remove CmlSOFAudio.kext from EFI/OC/Kexts and your config.plist
+# remove RedrixSOFAudio.kext from EFI/OC/Kexts and your config.plist
 ```
 
 ## How it was built
@@ -113,7 +113,7 @@ source cite the exact upstream Linux register values and sequences they came fro
 ## License
 
 - Original project code: **BSD-3-Clause** (see [`LICENSE`](LICENSE)).
-- `plugin/CmlSOFAudioPlugin.c`: Apple sample-code license (header in the file).
-- `kext/CmlSOFAudio/Firmware/sof-cml.ri`: BSD-3-Clause (see [`LICENSE.sof`](LICENSE.sof)).
+- `plugin/RedrixSOFAudioPlugin.c`: Apple sample-code license (header in the file).
+- `kext/RedrixSOFAudio/Firmware/sof-cml.ri`: BSD-3-Clause (see [`LICENSE.sof`](LICENSE.sof)).
 
 See [`NOTICE`](NOTICE) for full attributions.

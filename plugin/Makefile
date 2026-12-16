@@ -1,4 +1,4 @@
-PLUGIN_NAME = CmlSOFAudioPlugin
+PLUGIN_NAME = RedrixSOFAudioPlugin
 BUNDLE = $(PLUGIN_NAME).driver
 
 SDKROOT = /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk

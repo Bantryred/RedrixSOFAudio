@@ -1,5 +1,5 @@
-#ifndef CmlSOFAudioDevice_hpp
-#define CmlSOFAudioDevice_hpp
+#ifndef RedrixSOFAudioDevice_hpp
+#define RedrixSOFAudioDevice_hpp
 
 #include <IOKit/IOService.h>
 #include <IOKit/IOUserClient.h>
@@ -12,45 +12,45 @@
 
 // UserClient method selectors
 enum {
-    kCmlSOF_StartPlayback  = 0,
-    kCmlSOF_StopPlayback   = 1,
-    kCmlSOF_GetPosition    = 2,
-    kCmlSOF_UpdateSPIB     = 3,
-    kCmlSOF_StartCapture   = 4,
-    kCmlSOF_StopCapture    = 5,
-    kCmlSOF_GetCapPosition = 6,
-    kCmlSOF_MethodCount    = 7
+    kRedrixSOF_StartPlayback  = 0,
+    kRedrixSOF_StopPlayback   = 1,
+    kRedrixSOF_GetPosition    = 2,
+    kRedrixSOF_UpdateSPIB     = 3,
+    kRedrixSOF_StartCapture   = 4,
+    kRedrixSOF_StopCapture    = 5,
+    kRedrixSOF_GetCapPosition = 6,
+    kRedrixSOF_MethodCount    = 7
 };
 
 // Shared buffer memory types for clientMemoryForType
 enum {
-    kCmlSOF_MemPlayback = 0,
-    kCmlSOF_MemCapture  = 1,
+    kRedrixSOF_MemPlayback = 0,
+    kRedrixSOF_MemCapture  = 1,
     // A single 4 KiB page of coordination flags shared with the plugin.
     // Byte 0: clamshell-muted. When non-zero, the plugin bzero's its own
     // just-written output region in DoIOOperation(WriteMix) so the audio
     // stream is digitally silenced at the source — without touching HDA
     // DMA or the DSP (avoids the PCM_PARAMS/FAILED-core-power breakage
     // that a hardware-level pause would cause).
-    kCmlSOF_MemFlags    = 2
+    kRedrixSOF_MemFlags    = 2
 };
 
-// Byte offsets within the kCmlSOF_MemFlags page.
-#define kCmlSOF_FlagOff_ClamshellMuted  0
+// Byte offsets within the kRedrixSOF_MemFlags page.
+#define kRedrixSOF_FlagOff_ClamshellMuted  0
 
-#define kCmlSOF_BufferFrames    16384
-#define kCmlSOF_BytesPerFrame   4       // S16 stereo (playback)
-#define kCmlSOF_BufferSize      (kCmlSOF_BufferFrames * kCmlSOF_BytesPerFrame)
+#define kRedrixSOF_BufferFrames    16384
+#define kRedrixSOF_BytesPerFrame   4       // S16 stereo (playback)
+#define kRedrixSOF_BufferSize      (kRedrixSOF_BufferFrames * kRedrixSOF_BytesPerFrame)
 // DMIC capture: 4ch S32 @ 48kHz (confirmed by Linux hw_params)
-#define kCmlSOF_CapChannels     4
-#define kCmlSOF_CapBytesPerFrame (kCmlSOF_CapChannels * 4)  // 16
-#define kCmlSOF_CapBufferSize   (kCmlSOF_BufferFrames * kCmlSOF_CapBytesPerFrame)
+#define kRedrixSOF_CapChannels     4
+#define kRedrixSOF_CapBytesPerFrame (kRedrixSOF_CapChannels * 4)  // 16
+#define kRedrixSOF_CapBufferSize   (kRedrixSOF_BufferFrames * kRedrixSOF_CapBytesPerFrame)
 
-class CmlSOFAudioUserClient;
+class RedrixSOFAudioUserClient;
 
-class CmlSOFAudioDevice : public IOService {
-    OSDeclareDefaultStructors(CmlSOFAudioDevice)
-    friend class CmlSOFAudioUserClient;
+class RedrixSOFAudioDevice : public IOService {
+    OSDeclareDefaultStructors(RedrixSOFAudioDevice)
+    friend class RedrixSOFAudioUserClient;
 
 public:
     bool init(OSDictionary *dict = nullptr) override;
@@ -172,16 +172,16 @@ private:
     IOBufferMemoryDescriptor *capDmaBuf;
     IOBufferMemoryDescriptor *capBdlBuf;
 
-    // Coordination flag page shared with the plugin (see kCmlSOF_MemFlags).
+    // Coordination flag page shared with the plugin (see kRedrixSOF_MemFlags).
     // The plugin maps this read-only-ish page via IOConnectMapMemory64 and
-    // checks flagsBuf[kCmlSOF_FlagOff_ClamshellMuted] on every IO cycle.
+    // checks flagsBuf[kRedrixSOF_FlagOff_ClamshellMuted] on every IO cycle.
     IOBufferMemoryDescriptor *flagsBuf;
 public:
     IOBufferMemoryDescriptor *getFlagsBuffer() { return flagsBuf; }
 };
 
-class CmlSOFAudioUserClient : public IOUserClient {
-    OSDeclareDefaultStructors(CmlSOFAudioUserClient)
+class RedrixSOFAudioUserClient : public IOUserClient {
+    OSDeclareDefaultStructors(RedrixSOFAudioUserClient)
 public:
     bool initWithTask(task_t owningTask, void *securityToken, UInt32 type) override;
     bool start(IOService *provider) override;
@@ -193,16 +193,16 @@ public:
                            IOExternalMethodDispatch *dispatch, OSObject *target,
                            void *reference) override;
 private:
-    CmlSOFAudioDevice *device;
+    RedrixSOFAudioDevice *device;
     task_t clientTask;
-    static IOReturn sStart(CmlSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a);
-    static IOReturn sStop(CmlSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a);
-    static IOReturn sGetPos(CmlSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a);
-    static IOReturn sUpdateSPIB(CmlSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a);
-    static IOReturn sStartCap(CmlSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a);
-    static IOReturn sStopCap(CmlSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a);
-    static IOReturn sGetCapPos(CmlSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a);
-    static const IOExternalMethodDispatch sMethods[kCmlSOF_MethodCount];
+    static IOReturn sStart(RedrixSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a);
+    static IOReturn sStop(RedrixSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a);
+    static IOReturn sGetPos(RedrixSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a);
+    static IOReturn sUpdateSPIB(RedrixSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a);
+    static IOReturn sStartCap(RedrixSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a);
+    static IOReturn sStopCap(RedrixSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a);
+    static IOReturn sGetCapPos(RedrixSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a);
+    static const IOExternalMethodDispatch sMethods[kRedrixSOF_MethodCount];
 };
 
 #endif

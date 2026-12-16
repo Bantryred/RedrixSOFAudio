@@ -1,4 +1,4 @@
-#include "CmlSOFAudioDevice.hpp"
+#include "RedrixSOFAudioDevice.hpp"
 #include <IOKit/IOLib.h>
 #include <IOKit/IOTimerEventSource.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -53,12 +53,12 @@ static void freeDma(DmaBuf *b) {
 }
 
 // Kext module entry
-extern "C" kern_return_t CmlSOFAudio_start(kmod_info_t *ki, void *data);
-extern "C" kern_return_t CmlSOFAudio_stop(kmod_info_t *ki, void *data);
+extern "C" kern_return_t RedrixSOFAudio_start(kmod_info_t *ki, void *data);
+extern "C" kern_return_t RedrixSOFAudio_stop(kmod_info_t *ki, void *data);
 __attribute__((visibility("default")))
-KMOD_EXPLICIT_DECL(com.hackintosh.CmlSOFAudio, "1.1.5", CmlSOFAudio_start, CmlSOFAudio_stop)
-kern_return_t CmlSOFAudio_start(kmod_info_t *ki, void *data) { return KERN_SUCCESS; }
-kern_return_t CmlSOFAudio_stop(kmod_info_t *ki, void *data) { return KERN_SUCCESS; }
+KMOD_EXPLICIT_DECL(com.hackintosh.RedrixSOFAudio, "1.1.5", RedrixSOFAudio_start, RedrixSOFAudio_stop)
+kern_return_t RedrixSOFAudio_start(kmod_info_t *ki, void *data) { return KERN_SUCCESS; }
+kern_return_t RedrixSOFAudio_stop(kmod_info_t *ki, void *data) { return KERN_SUCCESS; }
 
 // Embedded firmware
 extern "C" const unsigned char sof_fw_data[];
@@ -260,7 +260,7 @@ struct HdaBdlEntry {
     UInt32 addrLow, addrHigh, size, ioc;
 } __attribute__((packed));
 
-OSDefineMetaClassAndStructors(CmlSOFAudioDevice, IOService)
+OSDefineMetaClassAndStructors(RedrixSOFAudioDevice, IOService)
 
 // ========== Register helpers ==========
 static inline UInt32 rd32(volatile UInt8 *b, UInt32 o) { return *(volatile UInt32*)(b+o); }
@@ -296,7 +296,7 @@ static IOPMPowerState sPowerStates[2] = {
 
 // ========== IOService ==========
 
-bool CmlSOFAudioDevice::init(OSDictionary *d) {
+bool RedrixSOFAudioDevice::init(OSDictionary *d) {
     if (!IOService::init(d)) return false;
     pciDevice = nullptr; hdaBarMap = nullptr; dspBarMap = nullptr;
     hdaBase = nullptr; dspBase = nullptr;
@@ -314,11 +314,11 @@ bool CmlSOFAudioDevice::init(OSDictionary *d) {
     return true;
 }
 
-void CmlSOFAudioDevice::free() {
+void RedrixSOFAudioDevice::free() {
     IOService::free();
 }
 
-IOService *CmlSOFAudioDevice::probe(IOService *provider, SInt32 *score) {
+IOService *RedrixSOFAudioDevice::probe(IOService *provider, SInt32 *score) {
     if (!IOService::probe(provider, score)) return nullptr;
     IOPCIDevice *pci = OSDynamicCast(IOPCIDevice, provider);
     if (!pci) return nullptr;
@@ -327,7 +327,7 @@ IOService *CmlSOFAudioDevice::probe(IOService *provider, SInt32 *score) {
     return this;
 }
 
-bool CmlSOFAudioDevice::start(IOService *provider) {
+bool RedrixSOFAudioDevice::start(IOService *provider) {
     if (!IOService::start(provider)) return false;
     pciDevice = OSDynamicCast(IOPCIDevice, provider);
     if (!pciDevice) return false;
@@ -411,13 +411,13 @@ bool CmlSOFAudioDevice::start(IOService *provider) {
     // as commandGate, so it is naturally serialized with PM and UserClient
     // paths — no extra lock needed.
     jackTimer = IOTimerEventSource::timerEventSource(this,
-        OSMemberFunctionCast(IOTimerEventSource::Action, this, &CmlSOFAudioDevice::jackPoll));
+        OSMemberFunctionCast(IOTimerEventSource::Action, this, &RedrixSOFAudioDevice::jackPoll));
     if (jackTimer && getWorkLoop()) {
         getWorkLoop()->addEventSource(jackTimer);
         jackTimer->setTimeoutMS(500);
     }
 
-    // Coordination flag page (see kCmlSOF_MemFlags). One 4 KiB page, zero
+    // Coordination flag page (see kRedrixSOF_MemFlags). One 4 KiB page, zero
     // initialised. Page-aligned for cheap plugin-side mmap semantics.
     flagsBuf = IOBufferMemoryDescriptor::inTaskWithOptions(
         kernel_task, kIODirectionInOut, PAGE_SIZE, PAGE_SIZE);
@@ -438,7 +438,7 @@ fail:
 
 // ==================== I2C + RT5682 ====================
 
-bool CmlSOFAudioDevice::initI2C() {
+bool RedrixSOFAudioDevice::initI2C() {
     // Find Intel LPSS I2C4 controller (PCI 8086:02c5)
     // This is the bus where RT5682 lives (confirmed by Linux: PCI 00:19.0)
     if (!i2cPciDevice) {
@@ -509,7 +509,7 @@ bool CmlSOFAudioDevice::initI2C() {
     return true;
 }
 
-bool CmlSOFAudioDevice::i2cWrite16(UInt16 reg, UInt16 val) {
+bool RedrixSOFAudioDevice::i2cWrite16(UInt16 reg, UInt16 val) {
     if (!i2cBase) return false;
     // Clear any pending errors
     rd32(i2cBase, DW_IC_CLR_TX_ABRT);
@@ -533,7 +533,7 @@ bool CmlSOFAudioDevice::i2cWrite16(UInt16 reg, UInt16 val) {
     return ok;
 }
 
-UInt16 CmlSOFAudioDevice::i2cRead16(UInt16 reg) {
+UInt16 RedrixSOFAudioDevice::i2cRead16(UInt16 reg) {
     if (!i2cBase) return 0;
     rd32(i2cBase, DW_IC_CLR_TX_ABRT);
     rd32(i2cBase, DW_IC_CLR_INTR);
@@ -566,7 +566,7 @@ UInt16 CmlSOFAudioDevice::i2cRead16(UInt16 reg) {
     return ((UInt16)hi << 8) | lo;
 }
 
-bool CmlSOFAudioDevice::initRT5682() {
+bool RedrixSOFAudioDevice::initRT5682() {
     if (!initI2C()) return false;
 
     // Step 0: Enable I2C mode (RT5682 requires this before any register access)
@@ -686,7 +686,7 @@ bool CmlSOFAudioDevice::initRT5682() {
 
 // ==================== DSP Init (called from start and wake) ====================
 
-bool CmlSOFAudioDevice::initDSP() {
+bool RedrixSOFAudioDevice::initDSP() {
     volatile UInt8 *hda = hdaBase;
     volatile UInt8 *dsp = dspBase;
     if (!hda || !dsp) return false;
@@ -1130,12 +1130,12 @@ bool CmlSOFAudioDevice::initDSP() {
                     // Audio buffer MUST be below 4GB — compressed page table uses 20-bit PFN
                     sharedDmaBuf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
                         kernel_task, kIOMemoryPhysicallyContiguous | kIODirectionInOut,
-                        kCmlSOF_BufferSize, 0x00000000FFFFF000ULL);
+                        kRedrixSOF_BufferSize, 0x00000000FFFFF000ULL);
                     if (sharedDmaBuf) sharedDmaBuf->prepare();
                 }
-                if (sharedDmaBuf) bzero(sharedDmaBuf->getBytesNoCopy(), kCmlSOF_BufferSize);
+                if (sharedDmaBuf) bzero(sharedDmaBuf->getBytesNoCopy(), kRedrixSOF_BufferSize);
                 if (!sharedBdlBuf) {
-                    UInt32 numBdl = (kCmlSOF_BufferSize + PAGE_SIZE - 1) / PAGE_SIZE;
+                    UInt32 numBdl = (kRedrixSOF_BufferSize + PAGE_SIZE - 1) / PAGE_SIZE;
                     UInt32 bdlSz = ((numBdl * 16) + 127) & ~127U;
                     sharedBdlBuf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
                         kIOMemoryPhysicallyContiguous | kIODirectionInOut, bdlSz, 0xFFFFFFFFFFFFFF80ULL);
@@ -1144,7 +1144,7 @@ bool CmlSOFAudioDevice::initDSP() {
                         HdaBdlEntry *abdl = (HdaBdlEntry *)sharedBdlBuf->getBytesNoCopy();
                         memset(abdl, 0, bdlSz);
                         UInt64 phys = sharedDmaBuf->getPhysicalAddress();
-                        UInt32 rem = kCmlSOF_BufferSize;
+                        UInt32 rem = kRedrixSOF_BufferSize;
                         for (UInt32 i = 0; i < numBdl && rem > 0; i++) {
                             UInt32 chunk = (rem > PAGE_SIZE) ? PAGE_SIZE : rem;
                             abdl[i].addrLow = (UInt32)(phys & 0xFFFFFFFF);
@@ -1157,12 +1157,12 @@ bool CmlSOFAudioDevice::initDSP() {
                 if (!capDmaBuf) {
                     capDmaBuf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
                         kernel_task, kIOMemoryPhysicallyContiguous | kIODirectionInOut,
-                        kCmlSOF_CapBufferSize, 0xFFFFFFFFFFFFF000ULL);
+                        kRedrixSOF_CapBufferSize, 0xFFFFFFFFFFFFF000ULL);
                     if (capDmaBuf) capDmaBuf->prepare();
                 }
-                if (capDmaBuf) bzero(capDmaBuf->getBytesNoCopy(), kCmlSOF_CapBufferSize);
+                if (capDmaBuf) bzero(capDmaBuf->getBytesNoCopy(), kRedrixSOF_CapBufferSize);
                 if (!capBdlBuf) {
-                    UInt32 numBdl = (kCmlSOF_CapBufferSize + PAGE_SIZE - 1) / PAGE_SIZE;
+                    UInt32 numBdl = (kRedrixSOF_CapBufferSize + PAGE_SIZE - 1) / PAGE_SIZE;
                     UInt32 bdlSz = ((numBdl * 16) + 127) & ~127U;
                     capBdlBuf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
                         kIOMemoryPhysicallyContiguous | kIODirectionInOut, bdlSz, 0xFFFFFFFFFFFFFF80ULL);
@@ -1171,7 +1171,7 @@ bool CmlSOFAudioDevice::initDSP() {
                         HdaBdlEntry *cbdl = (HdaBdlEntry *)capBdlBuf->getBytesNoCopy();
                         memset(cbdl, 0, bdlSz);
                         UInt64 cphys = capDmaBuf->getPhysicalAddress();
-                        UInt32 crem = kCmlSOF_CapBufferSize;
+                        UInt32 crem = kRedrixSOF_CapBufferSize;
                         for (UInt32 i = 0; i < numBdl && crem > 0; i++) {
                             UInt32 chunk = (crem > PAGE_SIZE) ? PAGE_SIZE : crem;
                             cbdl[i].addrLow = (UInt32)(cphys & 0xFFFFFFFF);
@@ -1248,12 +1248,12 @@ done:
 // very short loop-tone (a few hundred ms) can be audible on short
 // clamshell. Acceptable — no deadlocks, no FAILED state, and on actual
 // system sleep shutdownDSPGated() does a proper graceful teardown.
-void CmlSOFAudioDevice::fastMute() {
+void RedrixSOFAudioDevice::fastMute() {
     if (i2cBase && isPlaying && activePlaybackHost == PIPE1_HOST_ID) {
         i2cWrite16(0x0002, 0x8080);   // HP_CTRL_1: mute L+R
     }
     if (sharedDmaBuf) {
-        bzero(sharedDmaBuf->getBytesNoCopy(), kCmlSOF_BufferSize);
+        bzero(sharedDmaBuf->getBytesNoCopy(), kRedrixSOF_BufferSize);
     }
 }
 
@@ -1269,10 +1269,10 @@ void CmlSOFAudioDevice::fastMute() {
 // region — digital silence at the source, with zero risk to DMA/DSP state
 // (unlike a hardware SD_CTL.RUN clear, which crashed the DSP via the HAL's
 // StopIO/StartIO/PCM_PARAMS storm).
-void CmlSOFAudioDevice::handleClamshellChangeGated(bool closed) {
+void RedrixSOFAudioDevice::handleClamshellChangeGated(bool closed) {
     if (flagsBuf) {
         uint8_t *f = (uint8_t *)flagsBuf->getBytesNoCopy();
-        f[kCmlSOF_FlagOff_ClamshellMuted] = closed ? 1 : 0;
+        f[kRedrixSOF_FlagOff_ClamshellMuted] = closed ? 1 : 0;
     }
     // RT5682 HP pop-click suppression: mute/unmute codec analog path in
     // addition to the digital silence. MAX98357A (speaker amp) has no
@@ -1283,13 +1283,13 @@ void CmlSOFAudioDevice::handleClamshellChangeGated(bool closed) {
     }
 }
 
-IOReturn CmlSOFAudioDevice::s_handleClamshellChange(OSObject *o, void *closedArg, void *, void *, void *) {
+IOReturn RedrixSOFAudioDevice::s_handleClamshellChange(OSObject *o, void *closedArg, void *, void *, void *) {
     bool closed = ((uintptr_t)closedArg & 0x1) != 0;
-    static_cast<CmlSOFAudioDevice *>(o)->handleClamshellChangeGated(closed);
+    static_cast<RedrixSOFAudioDevice *>(o)->handleClamshellChangeGated(closed);
     return kIOReturnSuccess;
 }
 
-void CmlSOFAudioDevice::shutdownDSPGated() {
+void RedrixSOFAudioDevice::shutdownDSPGated() {
     if (!hdaBase || !dspBase) return;
 
     // Silence first, teardown second — prevents the DMA-ring-loop artefact.
@@ -1324,7 +1324,7 @@ void CmlSOFAudioDevice::shutdownDSPGated() {
 }
 
 // Fast, MMIO-poll-free sleep teardown. See header for rationale.
-void CmlSOFAudioDevice::shutdownForSleepGated() {
+void RedrixSOFAudioDevice::shutdownForSleepGated() {
     // fastMute already guards sharedDmaBuf/i2cBase, safe if not alloc'd.
     fastMute();
     // State reset only. PCI D3 (driven by IOKit PM after we return) powers
@@ -1335,7 +1335,7 @@ void CmlSOFAudioDevice::shutdownForSleepGated() {
     isCapturing = false;
 }
 
-IOReturn CmlSOFAudioDevice::setPowerStateGated(unsigned long powerStateOrdinal) {
+IOReturn RedrixSOFAudioDevice::setPowerStateGated(unsigned long powerStateOrdinal) {
     if (powerStateOrdinal == 0) {
         // Sleep — use the fast path to prevent MMIO hang-on-sleep.
         shutdownForSleepGated();
@@ -1355,11 +1355,11 @@ IOReturn CmlSOFAudioDevice::setPowerStateGated(unsigned long powerStateOrdinal) 
     return kIOPMAckImplied;
 }
 
-IOReturn CmlSOFAudioDevice::s_setPowerState(OSObject *o, void *a0, void *, void *, void *) {
-    return static_cast<CmlSOFAudioDevice *>(o)->setPowerStateGated((unsigned long)(uintptr_t)a0);
+IOReturn RedrixSOFAudioDevice::s_setPowerState(OSObject *o, void *a0, void *, void *, void *) {
+    return static_cast<RedrixSOFAudioDevice *>(o)->setPowerStateGated((unsigned long)(uintptr_t)a0);
 }
 
-IOReturn CmlSOFAudioDevice::setPowerState(unsigned long powerStateOrdinal, IOService *whatDevice) {
+IOReturn RedrixSOFAudioDevice::setPowerState(unsigned long powerStateOrdinal, IOService *whatDevice) {
     if (!commandGate) return setPowerStateGated(powerStateOrdinal);
     return commandGate->runAction(&s_setPowerState, (void *)(uintptr_t)powerStateOrdinal);
 }
@@ -1367,11 +1367,11 @@ IOReturn CmlSOFAudioDevice::setPowerState(unsigned long powerStateOrdinal, IOSer
 // System-wide power messages arrive BEFORE setPowerState — use the WillSleep
 // hook to pre-mute while userspace is still alive, minimising the audible
 // DMA-loop window.
-void CmlSOFAudioDevice::handleWillSleepGated() {
+void RedrixSOFAudioDevice::handleWillSleepGated() {
     fastMute();
 }
-IOReturn CmlSOFAudioDevice::s_handleWillSleep(OSObject *o, void *, void *, void *, void *) {
-    static_cast<CmlSOFAudioDevice *>(o)->handleWillSleepGated();
+IOReturn RedrixSOFAudioDevice::s_handleWillSleep(OSObject *o, void *, void *, void *, void *) {
+    static_cast<RedrixSOFAudioDevice *>(o)->handleWillSleepGated();
     return kIOReturnSuccess;
 }
 
@@ -1381,10 +1381,10 @@ IOReturn CmlSOFAudioDevice::s_handleWillSleep(OSObject *o, void *, void *, void 
 // delivers kIOMessageSystemWillSleep and kIOPMMessageClamshellStateChange.
 // Returning kIOReturnSuccess is required for WillSleep (otherwise PM waits
 // its full timeout before proceeding).
-IOReturn CmlSOFAudioDevice::sPowerInterestHandler(void *target, void *refCon,
+IOReturn RedrixSOFAudioDevice::sPowerInterestHandler(void *target, void *refCon,
     UInt32 messageType, IOService *provider, void *messageArg, vm_size_t argSize)
 {
-    CmlSOFAudioDevice *self = static_cast<CmlSOFAudioDevice *>(target);
+    RedrixSOFAudioDevice *self = static_cast<RedrixSOFAudioDevice *>(target);
     if (!self) return kIOReturnSuccess;
     if (messageType == kIOMessageSystemWillSleep) {
         if (self->commandGate) self->commandGate->runAction(&s_handleWillSleep);
@@ -1397,7 +1397,7 @@ IOReturn CmlSOFAudioDevice::sPowerInterestHandler(void *target, void *refCon,
     return kIOReturnSuccess;
 }
 
-void CmlSOFAudioDevice::stop(IOService *provider) {
+void RedrixSOFAudioDevice::stop(IOService *provider) {
     if (powerNotifier) {
         powerNotifier->remove();
         powerNotifier = nullptr;
@@ -1434,7 +1434,7 @@ void CmlSOFAudioDevice::stop(IOService *provider) {
 
 // ==================== Jack Detection Polling ====================
 
-void CmlSOFAudioDevice::jackPoll(IOTimerEventSource *sender) {
+void RedrixSOFAudioDevice::jackPoll(IOTimerEventSource *sender) {
     if (!hwReady || !i2cBase) goto reschedule;
     {
         UInt16 ajd1 = i2cRead16(0x00F0);
@@ -1469,7 +1469,7 @@ void CmlSOFAudioDevice::jackPoll(IOTimerEventSource *sender) {
                 i2cWrite16(0x0002, 0x8080);
                 i2cWrite16(0x0061, 0x0000);
             }
-            bzero(sharedDmaBuf->getBytesNoCopy(), kCmlSOF_BufferSize);
+            bzero(sharedDmaBuf->getBytesNoCopy(), kRedrixSOF_BufferSize);
 
             startPlaybackGated();
         }
@@ -1480,7 +1480,7 @@ reschedule:
 
 // ==================== Playback Control (called by UserClient) ====================
 
-IOReturn CmlSOFAudioDevice::startPlaybackGated() {
+IOReturn RedrixSOFAudioDevice::startPlaybackGated() {
     if (!hwReady || !sharedDmaBuf || !sharedBdlBuf) return kIOReturnNotReady;
     // Stop first if already playing (allows jack re-detection)
     if (isPlaying) stopPlaybackGated();
@@ -1488,7 +1488,7 @@ IOReturn CmlSOFAudioDevice::startPlaybackGated() {
 
     // Match Linux: BDL entries = buffer_size / host_period_bytes = 65536/16384 = 4
     UInt32 hostPeriodBytes = 16384;
-    UInt32 numBdl = kCmlSOF_BufferSize / hostPeriodBytes;  // = 4 (matching Linux LVI=3)
+    UInt32 numBdl = kRedrixSOF_BufferSize / hostPeriodBytes;  // = 4 (matching Linux LVI=3)
 
     // Clean startPlayback: match Linux exactly (no LOSIDV, no ML link, no HP stream)
 
@@ -1525,7 +1525,7 @@ IOReturn CmlSOFAudioDevice::startPlaybackGated() {
     wr8(hdaBase, sd + 2, (UInt8)((sTag & 0xF) << 4));
 
     // Step 2e: Set CBL
-    wr32(hdaBase, sd + SD_REG_CBL, kCmlSOF_BufferSize);
+    wr32(hdaBase, sd + SD_REG_CBL, kRedrixSOF_BufferSize);
 
     // Step 2f: FMT with PPCTL couple/decouple quirk (Linux hda-stream.c:624-637)
     // CML requires: couple → write FMT → decouple
@@ -1575,8 +1575,8 @@ IOReturn CmlSOFAudioDevice::startPlaybackGated() {
       pcm.params_size = 84;
       pcm.buffer.hdr_size = 0;
       pcm.buffer.phy_addr = (UInt32)(sharedDmaBuf->getPhysicalAddress() & 0xFFFFFFFF);
-      pcm.buffer.pages = kCmlSOF_BufferSize / PAGE_SIZE;
-      pcm.buffer.size = kCmlSOF_BufferSize;
+      pcm.buffer.pages = kRedrixSOF_BufferSize / PAGE_SIZE;
+      pcm.buffer.size = kRedrixSOF_BufferSize;
       pcm.direction = DIR_PLAYBACK;
       pcm.frame_fmt = FRAME_S16;
       pcm.rate = 48000;
@@ -1655,7 +1655,7 @@ IOReturn CmlSOFAudioDevice::startPlaybackGated() {
     return kIOReturnSuccess;
 }
 
-IOReturn CmlSOFAudioDevice::stopPlaybackGated() {
+IOReturn RedrixSOFAudioDevice::stopPlaybackGated() {
     if (!isPlaying) return kIOReturnSuccess;
 
     // Stop DMA first
@@ -1689,20 +1689,20 @@ IOReturn CmlSOFAudioDevice::stopPlaybackGated() {
         i2cWrite16(0x0061, 0x0000); // PWR_DIG_1: power down
     }
 
-    bzero(sharedDmaBuf->getBytesNoCopy(), kCmlSOF_BufferSize);
+    bzero(sharedDmaBuf->getBytesNoCopy(), kRedrixSOF_BufferSize);
 
     isPlaying = false;
     return kIOReturnSuccess;
 }
 
-UInt32 CmlSOFAudioDevice::getSamplePosition() {
+UInt32 RedrixSOFAudioDevice::getSamplePosition() {
     if (!hwReady) return 0;
     // Use DPIB vendor-specific register (works in decouple mode, unlike LPIB)
     UInt32 dpib = rd32(hdaBase, HDA_VS_SDXDPIB_XBASE + HDA_VS_SDXDPIB_XINTERVAL * (UInt32)sIdx);
-    return dpib / kCmlSOF_BytesPerFrame;  // 4 bytes/frame (2ch S16)
+    return dpib / kRedrixSOF_BytesPerFrame;  // 4 bytes/frame (2ch S16)
 }
 
-IOReturn CmlSOFAudioDevice::updateSPIB(UInt32 byteOffset) {
+IOReturn RedrixSOFAudioDevice::updateSPIB(UInt32 byteOffset) {
     // Keep SPIB at full buffer size so DMA loops continuously.
     // WriteMix writes data to the ring buffer; DMA reads it all.
     // Setting SPIB to a smaller value causes DMA to stall when it catches up.
@@ -1712,11 +1712,11 @@ IOReturn CmlSOFAudioDevice::updateSPIB(UInt32 byteOffset) {
 
 // ==================== Capture Control ====================
 
-IOReturn CmlSOFAudioDevice::startCaptureGated() {
+IOReturn RedrixSOFAudioDevice::startCaptureGated() {
     if (!hwReady || !capDmaBuf || !capBdlBuf) return kIOReturnNotReady;
     if (isCapturing) return kIOReturnSuccess;
 
-    UInt32 numBdl = (kCmlSOF_CapBufferSize + PAGE_SIZE - 1) / PAGE_SIZE;
+    UInt32 numBdl = (kRedrixSOF_CapBufferSize + PAGE_SIZE - 1) / PAGE_SIZE;
 
     // Enable INTCTL for capture stream
     wr32(hdaBase, HDA_INTCTL, rd32(hdaBase, HDA_INTCTL) | (1U << 31) | (1U << 30) | (1U << capIdx));
@@ -1726,7 +1726,7 @@ IOReturn CmlSOFAudioDevice::startCaptureGated() {
     UInt64 bdlPhys = capBdlBuf->getPhysicalAddress();
     wr32(hdaBase, capSd + SD_REG_BDLPL, (UInt32)(bdlPhys & 0xFFFFFFFF));
     wr32(hdaBase, capSd + SD_REG_BDLPU, (UInt32)(bdlPhys >> 32));
-    wr32(hdaBase, capSd + SD_REG_CBL, kCmlSOF_CapBufferSize);
+    wr32(hdaBase, capSd + SD_REG_CBL, kRedrixSOF_CapBufferSize);
     wr16(hdaBase, capSd + SD_REG_LVI, (UInt16)(numBdl - 1));
     wr16(hdaBase, capSd + SD_REG_FMT, 0x0043); // 48kHz, 32-bit, 4ch (Linux confirmed)
     wr8(hdaBase, capSd + 2, (UInt8)((capTag & 0xF) << 4));
@@ -1741,15 +1741,15 @@ IOReturn CmlSOFAudioDevice::startCaptureGated() {
       pcm.buffer.hdr_size = 0;
       pcm.buffer.phy_addr = (UInt32)(capDmaBuf->getPhysicalAddress() & 0xFFFFFFFF);
       pcm.buffer.pages = numBdl;
-      pcm.buffer.size = kCmlSOF_CapBufferSize;
+      pcm.buffer.size = kRedrixSOF_CapBufferSize;
       pcm.direction = DIR_CAPTURE;
       pcm.frame_fmt = FRAME_S32;
       pcm.rate = 48000;
       pcm.stream_tag = (UInt16)capTag;
-      pcm.channels = kCmlSOF_CapChannels;  // 4 (Linux confirmed)
+      pcm.channels = kRedrixSOF_CapChannels;  // 4 (Linux confirmed)
       pcm.sample_valid_bytes = 4;
       pcm.sample_container_bytes = 4;
-      pcm.host_period_bytes = kCmlSOF_CapBufferSize / 4;  // 4 periods per buffer
+      pcm.host_period_bytes = kRedrixSOF_CapBufferSize / 4;  // 4 periods per buffer
       volatile UInt8 *ob = dspBase + outboxOff;
       for (UInt32 i = 0; i < sizeof(pcm); i += 4) wr32(ob, i, *(UInt32*)((UInt8*)&pcm + i));
       wr32(dspBase, IPC_HIPCIDR, IPC_BUSY);
@@ -1789,7 +1789,7 @@ IOReturn CmlSOFAudioDevice::startCaptureGated() {
     return kIOReturnSuccess;
 }
 
-IOReturn CmlSOFAudioDevice::stopCaptureGated() {
+IOReturn RedrixSOFAudioDevice::stopCaptureGated() {
     if (!isCapturing) return kIOReturnSuccess;
 
     // Stop DMA
@@ -1811,15 +1811,15 @@ IOReturn CmlSOFAudioDevice::stopCaptureGated() {
     sendCapIpc(0x60050000); // TRIG_STOP
     sendCapIpc(0x60030000); // PCM_FREE
 
-    bzero(capDmaBuf->getBytesNoCopy(), kCmlSOF_CapBufferSize);
+    bzero(capDmaBuf->getBytesNoCopy(), kRedrixSOF_CapBufferSize);
     isCapturing = false;
     return kIOReturnSuccess;
 }
 
-UInt32 CmlSOFAudioDevice::getCapturePosition() {
+UInt32 RedrixSOFAudioDevice::getCapturePosition() {
     if (!hwReady) return 0;
     UInt32 dpib = rd32(hdaBase, HDA_VS_SDXDPIB_XBASE + HDA_VS_SDXDPIB_XINTERVAL * (UInt32)capIdx);
-    return dpib / kCmlSOF_CapBytesPerFrame;  // 16 bytes/frame (4ch S32)
+    return dpib / kRedrixSOF_CapBytesPerFrame;  // 16 bytes/frame (4ch S32)
 }
 
 // ==================== Public wrappers (serialize via commandGate) ====================
@@ -1834,65 +1834,65 @@ UInt32 CmlSOFAudioDevice::getCapturePosition() {
 // are intentionally NOT gated — they are high-frequency, side-effect-free
 // reads (DPIB register / two-bool check) and don't touch DSP state.
 
-IOReturn CmlSOFAudioDevice::s_startPlayback(OSObject *o, void *, void *, void *, void *) {
-    return static_cast<CmlSOFAudioDevice *>(o)->startPlaybackGated();
+IOReturn RedrixSOFAudioDevice::s_startPlayback(OSObject *o, void *, void *, void *, void *) {
+    return static_cast<RedrixSOFAudioDevice *>(o)->startPlaybackGated();
 }
-IOReturn CmlSOFAudioDevice::s_stopPlayback (OSObject *o, void *, void *, void *, void *) {
-    return static_cast<CmlSOFAudioDevice *>(o)->stopPlaybackGated();
+IOReturn RedrixSOFAudioDevice::s_stopPlayback (OSObject *o, void *, void *, void *, void *) {
+    return static_cast<RedrixSOFAudioDevice *>(o)->stopPlaybackGated();
 }
-IOReturn CmlSOFAudioDevice::s_startCapture (OSObject *o, void *, void *, void *, void *) {
-    return static_cast<CmlSOFAudioDevice *>(o)->startCaptureGated();
+IOReturn RedrixSOFAudioDevice::s_startCapture (OSObject *o, void *, void *, void *, void *) {
+    return static_cast<RedrixSOFAudioDevice *>(o)->startCaptureGated();
 }
-IOReturn CmlSOFAudioDevice::s_stopCapture  (OSObject *o, void *, void *, void *, void *) {
-    return static_cast<CmlSOFAudioDevice *>(o)->stopCaptureGated();
+IOReturn RedrixSOFAudioDevice::s_stopCapture  (OSObject *o, void *, void *, void *, void *) {
+    return static_cast<RedrixSOFAudioDevice *>(o)->stopCaptureGated();
 }
 
-IOReturn CmlSOFAudioDevice::startPlayback() {
+IOReturn RedrixSOFAudioDevice::startPlayback() {
     if (!commandGate) return kIOReturnNotReady;
     return commandGate->runAction(&s_startPlayback);
 }
-IOReturn CmlSOFAudioDevice::stopPlayback() {
+IOReturn RedrixSOFAudioDevice::stopPlayback() {
     if (!commandGate) return kIOReturnNotReady;
     return commandGate->runAction(&s_stopPlayback);
 }
-IOReturn CmlSOFAudioDevice::startCapture() {
+IOReturn RedrixSOFAudioDevice::startCapture() {
     if (!commandGate) return kIOReturnNotReady;
     return commandGate->runAction(&s_startCapture);
 }
-IOReturn CmlSOFAudioDevice::stopCapture() {
+IOReturn RedrixSOFAudioDevice::stopCapture() {
     if (!commandGate) return kIOReturnNotReady;
     return commandGate->runAction(&s_stopCapture);
 }
 
 // ==================== IOUserClient ====================
 
-OSDefineMetaClassAndStructors(CmlSOFAudioUserClient, IOUserClient)
+OSDefineMetaClassAndStructors(RedrixSOFAudioUserClient, IOUserClient)
 
-const IOExternalMethodDispatch CmlSOFAudioUserClient::sMethods[kCmlSOF_MethodCount] = {
-    [kCmlSOF_StartPlayback]  = { (IOExternalMethodAction)sStart,      0, 0, 0, 0 },
-    [kCmlSOF_StopPlayback]   = { (IOExternalMethodAction)sStop,       0, 0, 0, 0 },
-    [kCmlSOF_GetPosition]    = { (IOExternalMethodAction)sGetPos,     0, 0, 1, 0 },
-    [kCmlSOF_UpdateSPIB]     = { (IOExternalMethodAction)sUpdateSPIB, 1, 0, 0, 0 },
-    [kCmlSOF_StartCapture]   = { (IOExternalMethodAction)sStartCap,   0, 0, 0, 0 },
-    [kCmlSOF_StopCapture]    = { (IOExternalMethodAction)sStopCap,    0, 0, 0, 0 },
-    [kCmlSOF_GetCapPosition] = { (IOExternalMethodAction)sGetCapPos,  0, 0, 1, 0 },
+const IOExternalMethodDispatch RedrixSOFAudioUserClient::sMethods[kRedrixSOF_MethodCount] = {
+    [kRedrixSOF_StartPlayback]  = { (IOExternalMethodAction)sStart,      0, 0, 0, 0 },
+    [kRedrixSOF_StopPlayback]   = { (IOExternalMethodAction)sStop,       0, 0, 0, 0 },
+    [kRedrixSOF_GetPosition]    = { (IOExternalMethodAction)sGetPos,     0, 0, 1, 0 },
+    [kRedrixSOF_UpdateSPIB]     = { (IOExternalMethodAction)sUpdateSPIB, 1, 0, 0, 0 },
+    [kRedrixSOF_StartCapture]   = { (IOExternalMethodAction)sStartCap,   0, 0, 0, 0 },
+    [kRedrixSOF_StopCapture]    = { (IOExternalMethodAction)sStopCap,    0, 0, 0, 0 },
+    [kRedrixSOF_GetCapPosition] = { (IOExternalMethodAction)sGetCapPos,  0, 0, 1, 0 },
 };
 
-bool CmlSOFAudioUserClient::initWithTask(task_t owningTask, void *securityToken, UInt32 type) {
+bool RedrixSOFAudioUserClient::initWithTask(task_t owningTask, void *securityToken, UInt32 type) {
     if (!IOUserClient::initWithTask(owningTask, securityToken, type)) return false;
     clientTask = owningTask; device = nullptr;
     return true;
 }
 
-bool CmlSOFAudioUserClient::start(IOService *provider) {
+bool RedrixSOFAudioUserClient::start(IOService *provider) {
     if (!IOUserClient::start(provider)) return false;
-    device = OSDynamicCast(CmlSOFAudioDevice, provider);
+    device = OSDynamicCast(RedrixSOFAudioDevice, provider);
     return device != nullptr;
 }
 
-void CmlSOFAudioUserClient::stop(IOService *provider) { IOUserClient::stop(provider); }
+void RedrixSOFAudioUserClient::stop(IOService *provider) { IOUserClient::stop(provider); }
 
-IOReturn CmlSOFAudioUserClient::clientClose() {
+IOReturn RedrixSOFAudioUserClient::clientClose() {
     if (device) {
         // Public API — runs under commandGate, safe from races.
         device->stopPlayback();
@@ -1901,12 +1901,12 @@ IOReturn CmlSOFAudioUserClient::clientClose() {
     terminate(); return kIOReturnSuccess;
 }
 
-IOReturn CmlSOFAudioUserClient::clientMemoryForType(UInt32 type, IOOptionBits *options, IOMemoryDescriptor **memory) {
+IOReturn RedrixSOFAudioUserClient::clientMemoryForType(UInt32 type, IOOptionBits *options, IOMemoryDescriptor **memory) {
     if (!device) return kIOReturnBadArgument;
     IOBufferMemoryDescriptor *buf = nullptr;
-    if (type == kCmlSOF_MemPlayback)    buf = device->getSharedBuffer();
-    else if (type == kCmlSOF_MemCapture) buf = device->getCaptureBuffer();
-    else if (type == kCmlSOF_MemFlags)   buf = device->getFlagsBuffer();
+    if (type == kRedrixSOF_MemPlayback)    buf = device->getSharedBuffer();
+    else if (type == kRedrixSOF_MemCapture) buf = device->getCaptureBuffer();
+    else if (type == kRedrixSOF_MemFlags)   buf = device->getFlagsBuffer();
     if (!buf) return kIOReturnBadArgument;
     buf->retain();
     *memory = buf;
@@ -1914,34 +1914,34 @@ IOReturn CmlSOFAudioUserClient::clientMemoryForType(UInt32 type, IOOptionBits *o
     return kIOReturnSuccess;
 }
 
-IOReturn CmlSOFAudioUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *arguments,
+IOReturn RedrixSOFAudioUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *arguments,
     IOExternalMethodDispatch *dispatch, OSObject *target, void *reference) {
-    if (selector >= kCmlSOF_MethodCount) return kIOReturnBadArgument;
+    if (selector >= kRedrixSOF_MethodCount) return kIOReturnBadArgument;
     return IOUserClient::externalMethod(selector, arguments,
         (IOExternalMethodDispatch *)&sMethods[selector], this, nullptr);
 }
 
-IOReturn CmlSOFAudioUserClient::sStart(CmlSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a) {
+IOReturn RedrixSOFAudioUserClient::sStart(RedrixSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a) {
     return t->device ? t->device->startPlayback() : kIOReturnNotReady;
 }
-IOReturn CmlSOFAudioUserClient::sStop(CmlSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a) {
+IOReturn RedrixSOFAudioUserClient::sStop(RedrixSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a) {
     return t->device ? t->device->stopPlayback() : kIOReturnNotReady;
 }
-IOReturn CmlSOFAudioUserClient::sGetPos(CmlSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a) {
+IOReturn RedrixSOFAudioUserClient::sGetPos(RedrixSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a) {
     if (!t->device) return kIOReturnNotReady;
     a->scalarOutput[0] = t->device->getSamplePosition();
     return kIOReturnSuccess;
 }
-IOReturn CmlSOFAudioUserClient::sUpdateSPIB(CmlSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a) {
+IOReturn RedrixSOFAudioUserClient::sUpdateSPIB(RedrixSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a) {
     return t->device ? t->device->updateSPIB((UInt32)a->scalarInput[0]) : kIOReturnNotReady;
 }
-IOReturn CmlSOFAudioUserClient::sStartCap(CmlSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a) {
+IOReturn RedrixSOFAudioUserClient::sStartCap(RedrixSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a) {
     return t->device ? t->device->startCapture() : kIOReturnNotReady;
 }
-IOReturn CmlSOFAudioUserClient::sStopCap(CmlSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a) {
+IOReturn RedrixSOFAudioUserClient::sStopCap(RedrixSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a) {
     return t->device ? t->device->stopCapture() : kIOReturnNotReady;
 }
-IOReturn CmlSOFAudioUserClient::sGetCapPos(CmlSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a) {
+IOReturn RedrixSOFAudioUserClient::sGetCapPos(RedrixSOFAudioUserClient *t, void *r, IOExternalMethodArguments *a) {
     if (!t->device) return kIOReturnNotReady;
     a->scalarOutput[0] = t->device->getCapturePosition();
     return kIOReturnSuccess;
