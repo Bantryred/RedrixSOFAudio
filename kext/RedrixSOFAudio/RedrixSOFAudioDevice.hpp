@@ -126,7 +126,7 @@ private:
     // ring buffer can't loop audibly, and resumes it on open.
     void     handleClamshellChangeGated(bool closed);
 
-    // Fast mute: codec mute (RT5682) + DMA buffer bzero. Called on the
+    // Fast mute: codec mute (RT5682S / MAX98390) + DMA buffer bzero. Called on the
     // kIOMessageSystemWillSleep early notification and at shutdownDSP entry,
     // so the PM sleep window cannot produce "last-frame looping" audio.
     void     fastMute();
@@ -155,14 +155,36 @@ private:
     // work — delegate it to the PCI D3 auto-power transition.
     void shutdownForSleepGated();
 
-    // I2C + RT5682 codec
+    // I2C bus (LPSS DesignWare) + codecs
     IOPCIDevice *i2cPciDevice;
     IOMemoryMap *i2cBarMap;
     volatile UInt8 *i2cBase;
+    UInt16       i2cTarget;          // currently programmed DW_IC_TAR
     bool initI2C();
-    bool i2cWrite16(UInt16 reg, UInt16 val);
-    UInt16 i2cRead16(UInt16 reg);
-    bool initRT5682();
+    bool i2cSelect(UInt16 addr);
+    bool i2cXfer(UInt16 addr, const UInt8 *wbuf, UInt32 wlen, UInt8 *rbuf, UInt32 rlen);
+
+    // RT5682S headset codec (16-bit reg / 16-bit val, addr 0x1A)
+    bool   initRT5682S();
+    bool   i2cWrite16At(UInt16 addr, UInt16 reg, UInt16 val);
+    UInt16 i2cRead16At(UInt16 addr, UInt16 reg);
+    bool   i2cWrite16(UInt16 reg, UInt16 val) { return i2cWrite16At(0x1A, reg, val); }
+    UInt16 i2cRead16(UInt16 reg)              { return i2cRead16At(0x1A, reg); }
+    void   rt5682sUpdateBits(UInt16 reg, UInt16 mask, UInt16 val);
+    void   rt5682sCalibrate();
+    void   rt5682sInitJackDetect();
+    void   rt5682sInitDai();
+    bool   rt5682sHeadphonePower(bool on);
+    void   rt5682sMute(bool mute);
+
+    // 4x MAX98390 speaker amps (16-bit reg / 8-bit val)
+    bool   max98390Write(UInt16 addr, UInt16 reg, UInt8 val);
+    bool   max98390Read(UInt16 addr, UInt16 reg, UInt8 *val);
+    void   max98390UpdateBits(UInt16 addr, UInt16 reg, UInt8 mask, UInt8 val);
+    bool   initMax98390();
+    void   max98390Enable(bool on);
+    void   max98390SetMute(bool mute);
+    bool   max98390MuteState;      // current soft-mute state
 
     // Playback shared DMA buffer
     IOBufferMemoryDescriptor *sharedDmaBuf;

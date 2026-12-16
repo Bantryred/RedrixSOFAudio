@@ -2115,14 +2115,14 @@ static OSStatus	RedrixSOF_GetDevicePropertyData(AudioServerPlugInDriverRef inDri
 		case kAudioObjectPropertyName:
 			//	This is the human readable name of the device.
 			FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "RedrixSOF_GetDevicePropertyData: not enough space for the return value of kAudioObjectPropertyManufacturer for the device");
-			*((CFStringRef*)outData) = CFSTR("CML SOF Audio");
+			*((CFStringRef*)outData) = CFSTR("Redrix SOF Audio");
 			*outDataSize = sizeof(CFStringRef);
 			break;
 			
 		case kAudioObjectPropertyManufacturer:
 			//	This is the human readable name of the maker of the plug-in.
 			FailWithAction(inDataSize < sizeof(CFStringRef), theAnswer = kAudioHardwareBadPropertySizeError, Done, "RedrixSOF_GetDevicePropertyData: not enough space for the return value of kAudioObjectPropertyManufacturer for the device");
-			*((CFStringRef*)outData) = CFSTR("HP C1030");
+			*((CFStringRef*)outData) = CFSTR("HP Elite Dragonfly Chromebook");
 			*outDataSize = sizeof(CFStringRef);
 			break;
 			
@@ -4186,7 +4186,7 @@ static OSStatus	RedrixSOF_DoIOOperation(AudioServerPlugInDriverRef inDriver, Aud
 			{
 				UInt32 srcFrame = (frameOffset + f) % kRedrixSOF_BufferFrames;
 				Float32 L = (Float32)src[srcFrame * kCapCh + 0] / 2147483647.0f * micGain;
-				Float32 R = L;  // mono: C1030 DMIC mics have unequal sensitivity
+				Float32 R = L;  // mono: the DMIC array is summed (L = R)
 				if(L > 1.0f) L = 1.0f; if(L < -1.0f) L = -1.0f;
 				if(R > 1.0f) R = 1.0f; if(R < -1.0f) R = -1.0f;
 				dst[f * 2 + 0] = L;
@@ -4203,10 +4203,10 @@ static OSStatus	RedrixSOF_DoIOOperation(AudioServerPlugInDriverRef inDriver, Aud
 		//	clamshell mute: if the kext has set the clamshell-closed
 		//	flag, zero the HAL's mix buffer before we convert it. The rest
 		//	of the pipeline is unchanged — DSP and HDA DMA keep running
-		//	against a steady DC-0 input, which lets the MAX98357A engage
-		//	its datasheet idle auto-mute and keeps the RT5682 digital path
-		//	silent too. Crucially: no SD_CTL.RUN toggling, no PCM_PARAMS
-		//	IPC, no StartIO/StopIO storm.
+		//	against a steady DC-0 input while the kext soft-mutes the
+		//	MAX98390 amps (DSM_VOL_CTRL) and the RT5682S headphone path.
+		//	Crucially: no SD_CTL.RUN toggling, no PCM_PARAMS IPC, no
+		//	StartIO/StopIO storm.
 		if(gFlagsBuffer != NULL &&
 		   gFlagsBuffer[kRedrixSOF_FlagOff_ClamshellMuted] != 0 &&
 		   ioMainBuffer != NULL)

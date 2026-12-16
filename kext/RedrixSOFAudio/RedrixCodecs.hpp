@@ -161,8 +161,14 @@ static const struct RedrixRegVal rt5682s_calib_post[] = {
 #define MAX98390_SR_MASK            0x0F
 #define MAX98390_SR_48000           0x08
 #define MAX98390_BSEL_MASK          0x0F
-// 2 channels x 32 bit = 64 BCLK/LRCLK -> BSEL 4 (also the register default)
+// 2 channels x 32 bit = 64 BCLK/LRCLK -> BSEL 4 (register default)
 #define MAX98390_BSEL_64BCLK        4
+// 4 TDM slots x 32 bit = 128 BCLK/LRCLK -> BSEL 6  (ADL topology: SSP1-Codec)
+#define MAX98390_BSEL_128BCLK       6
+// TDM: 4 slots x 32 bit, all amps receive RX slots 0+1, each drives one TX slot
+#define MAX98390_TDM_SLOTS          4
+#define MAX98390_TDM_SLOT_WIDTH     32
+#define MAX98390_TDM_RX_MASK        0x03
 #define MAX98390_RX_CH_SRC_SHIFT    0
 #define MAX98390_RX_CH_SRC_LEFT     0x00
 #define MAX98390_RX_CH_SRC_RIGHT    0x01
@@ -178,7 +184,8 @@ static const struct RedrixRegVal max98390_init_regs[] = {
     { MAX98390_REG_FET_SCALING3,            0x03 },
 };
 
-// one amplifier, as described by the SSDT _DSD
+// one amplifier, as described by the SSDT _DSD (+ the ADL machine driver's
+// per-amp TDM slot: sof_maxim_common.c max_98390_tdm_mask[])
 struct RedrixAmp {
     uint16_t    i2cAddr;
     const char *name;
@@ -187,14 +194,15 @@ struct RedrixAmp {
     uint8_t     vmonSlot;       // maxim,vmon-slot-no
     uint8_t     imonSlot;       // maxim,imon-slot-no
     uint8_t     rxChSrc;        // Left/Right channel select (PCM_CH_SRC_1)
+    uint8_t     txSlotMask;     // TDM TX (sense) slot mask: 0x01/0x02/0x04/0x08
 };
 
 static const struct RedrixAmp redrix_amps[] = {
-    // addr  name             r0_calib    temp    vmon imon ch
-    { 0x3A, "Woofer Right",  0x0007B6B8, 0x048E, 0,   1,   MAX98390_RX_CH_SRC_RIGHT }, // MXW0
-    { 0x3B, "Woofer Left",   0x0007B6B8, 0x048E, 1,   0,   MAX98390_RX_CH_SRC_LEFT  }, // MXW1
-    { 0x38, "Tweeter Right", 0x0008E291, 0x048E, 2,   3,   MAX98390_RX_CH_SRC_RIGHT }, // MXW2
-    { 0x39, "Tweeter Left",  0x0008B703, 0x048E, 3,   2,   MAX98390_RX_CH_SRC_LEFT  }, // MXW3
+    // addr  name             r0_calib    temp    vmon imon ch                         tx
+    { 0x3A, "Woofer Right",  0x0007B6B8, 0x048E, 0,   1,   MAX98390_RX_CH_SRC_RIGHT, 0x01 }, // MXW0
+    { 0x3B, "Woofer Left",   0x0007B6B8, 0x048E, 1,   0,   MAX98390_RX_CH_SRC_LEFT,  0x02 }, // MXW1
+    { 0x38, "Tweeter Right", 0x0008E291, 0x048E, 2,   3,   MAX98390_RX_CH_SRC_RIGHT, 0x04 }, // MXW2
+    { 0x39, "Tweeter Left",  0x0008B703, 0x048E, 3,   2,   MAX98390_RX_CH_SRC_LEFT,  0x08 }, // MXW3
 };
 #define REDRIX_NUM_AMPS (sizeof(redrix_amps) / sizeof(redrix_amps[0]))
 

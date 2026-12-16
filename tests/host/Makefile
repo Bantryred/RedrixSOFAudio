@@ -9,13 +9,17 @@ CXX      ?= g++
 CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter
 TARGET    = test_ipc
 
-all: $(TARGET)
+all: $(TARGET) check
 	./$(TARGET)
 
 $(TARGET): test_ipc.cpp ../../kext/RedrixSOFAudio/SofIpc.hpp ../../kext/RedrixSOFAudio/RedrixCodecs.hpp
 	$(CXX) $(CXXFLAGS) -o $(TARGET) test_ipc.cpp
 
+# syntax-check the kext against the IOKit stub (needs clang or g++)
+check:
+	sh ./syntax-check.sh
+
 clean:
 	rm -f $(TARGET)
 
-.PHONY: all clean
+.PHONY: all check clean

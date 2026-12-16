@@ -1,36 +1,44 @@
 <p align="center">
-  <img src="docs/banner.svg" alt="RedrixSOFAudio — macOS SOF audio driver for the HP Chromebook C1030" width="760">
+  <img src="docs/banner.svg" alt="RedrixSOFAudio — macOS SOF audio driver for the HP Elite Dragonfly Chromebook (Redrix)" width="760">
 </p>
 
 # RedrixSOFAudio
 
-A macOS audio driver for the **HP Chromebook C1030** (codename *Jinlon*,
-Intel Comet Lake) running as a Hackintosh. It drives the machine's Intel **SOF**
-(Sound Open Firmware) audio DSP and its codecs directly — there is no vendor macOS
-driver for this hardware, so it was written from scratch, porting the register and
-SOF IPC sequences from the open-source Linux SOF stack.
+A macOS audio driver for the **HP Elite Dragonfly Chromebook** (codename
+*Redrix*, Intel Alder Lake) running as a Hackintosh. It is a port of
+[CmlSOFAudio](https://github.com/DexterSLamb/CmlSOFAudio) (HP C1030, Comet Lake)
+to Alder Lake: it drives the machine's Intel **SOF** (Sound Open Firmware)
+audio DSP and its codecs directly — there is no vendor macOS driver for this
+hardware, so the register and SOF IPC sequences are ported from the open-source
+Linux SOF stack.
 
 > ⚠️ **Experimental / community project.** This is an unofficial driver for
 > unofficial (Hackintosh) macOS installs. It is not affiliated with Apple, Intel,
 > HP, or the SOF project. Use at your own risk.
 
-## What works
+## Port status (Alder Lake / Redrix)
 
-- 🔊 **Speaker** (MAX98357A, SSP1)
-- 🎧 **Headphone** (RT5682, SSP0) with **jack hot-swap** — auto-switches between
-  speaker and headphone on plug/unplug
-- 🎙️ **Internal microphone** (DMIC, 4-channel PDM)
-- 🔉 **Volume control** (software, via the CoreAudio HAL)
-- 💤 **Sleep / wake** recovery
+Code complete for the first bring-up, pending the first boot on the Redrix
+(see the workspace `PORT-PLAN.md`, phases 1-5):
 
-## Hardware
+- [x] Alder Lake PCI ids (`8086:51c8` audio, LPSS I2C0 `8086:51e8`)
+- [x] `sof-adl.ri` firmware embedded (community build, ABI 3.22.1, version 2:2:0-57864)
+- [x] IPC3 topology + DAI-config rebuilt from the kernel wire structs
+      (`SofIpc.hpp`, 236-byte `sof_ipc_dai_config`, union at offset 52)
+- [x] **RT5682S** codec init + jack detect (the C1030 used the older RT5682)
+- [x] **4x MAX98390** smart speaker amps over I2C (SSP1, 4-slot TDM, 32 bit)
+- [x] speaker / headphone pipeline selection + jack hot-swap + soft-mute
+- [x] DMIC capture (4ch S32)
+- [x] host-side tests: `make -C tests/host` (struct layout + codec tables + kext syntax)
+
+## Target hardware
 
 | Path | Codec / device | Interface | SOF pipeline |
 |------|----------------|-----------|--------------|
-| Speaker | MAX98357A (Class-D amp) | SSP1 | 7 |
-| Headphone | Realtek RT5682 | SSP0 (I²S) + I²C | 1 |
+| Speaker | 4x MAX98390 smart amps (`0x3A/0x3B/0x38/0x39`) | SSP1, 4-slot TDM 32-bit | 1 |
+| Headphone | Realtek RT5682S (`0x1A`) | SSP0 (I2S, 24-bit) | 2 |
 | Microphone | DMIC array | PDM | 3 |
-| DSP | Intel SOF (Comet Lake), IPC3 | HDA / BAR4 | — |
+| DSP | Intel SOF (Alder Lake), IPC3 | HDA BAR0 / BAR4 | — |
 
 ## Architecture
 
@@ -38,17 +46,17 @@ Two components, mirroring how CoreAudio expects a driver to be layered:
 
 - **`kext/`** — `RedrixSOFAudio.kext`, a kernel driver (IOKit/IOService). Boots the
   SOF DSP, loads the firmware, sets up the HDA DMA + SOF IPC pipelines, and does
-  the I²C codec initialization (RT5682). The SOF firmware is embedded into the
-  kext binary at build time.
+  the I²C codec initialization (RT5682S + 4x MAX98390). The SOF firmware is
+  embedded into the kext binary at build time. Shared, host-testable headers:
+  `SofIpc.hpp` (IPC3 wire structs) and `RedrixCodecs.hpp` (register tables).
 - **`plugin/`** — `RedrixSOFAudioPlugin.driver`, a CoreAudio **AudioServerPlugIn**
   (HAL plugin, user space) derived from Apple's *NullAudio* sample. It exposes the
   device to CoreAudio and talks to the kext over an `IOUserClient` + shared memory.
 
 ## Requirements
 
-- A working OpenCore Hackintosh on an HP C1030 (Comet Lake).
-- macOS 14 (Sonoma) — the kext and plugin are built with a macOS 14.0 deployment
-  target (this is the macOS version the C1030 runs).
+- A working OpenCore Hackintosh on an HP Elite Dragonfly Chromebook (Redrix).
+- macOS 14 or newer (deployment target 14.0; developed against macOS 26.7.3).
 - Xcode Command Line Tools (to build). The Makefiles cross-compile from Apple
   Silicon to `x86_64` out of the box.
 
@@ -58,6 +66,17 @@ Two components, mirroring how CoreAudio expects a driver to be layered:
 make -C kext        # -> kext/RedrixSOFAudio.kext
 make -C plugin      # -> plugin/RedrixSOFAudioPlugin.driver
 ```
+
+## Tests (no macOS SDK needed)
+
+```sh
+make -C tests/host       # IPC struct/offset checks + codec tables + kext syntax check
+sh tests/host/syntax-check.sh
+```
+`tests/host` compiles `kext/RedrixSOFAudio/SofIpc.hpp` / `RedrixCodecs.hpp` on the
+host, asserts the SOF IPC3 struct sizes and field offsets (236-byte
+`sof_ipc_dai_config`, union @ 52, `mclk_rate` @ union+12, ...) and syntax-checks
+the kext `.cpp` against a minimal IOKit stub.
 
 Prebuilt binaries are attached to each GitHub **Release**.
 

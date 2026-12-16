@@ -1,5 +1,5 @@
 #!/bin/bash
-# RedrixSOFAudio installer for the HP Chromebook C1030 Hackintosh.
+# RedrixSOFAudio installer for the HP Elite Dragonfly Chromebook (Redrix) Hackintosh.
 #
 # Installs the CoreAudio HAL plugin AND copies the kext into your OpenCore
 # EFI/OC/Kexts folder (it mounts EFI partitions to find the one with OpenCore).

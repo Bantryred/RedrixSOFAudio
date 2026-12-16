@@ -5,6 +5,9 @@
 #include <IOKit/IODMACommand.h>
 #include <libkern/libkern.h>
 
+#include "SofIpc.hpp"        // SOF IPC3 wire structs (ADL / ABI 3.22)
+#include "RedrixCodecs.hpp"  // RT5682S + MAX98390 register maps / tables
+
 // DMA buffer with bus address (via IODMACommand)
 struct DmaBuf {
     IOBufferMemoryDescriptor *md;
@@ -224,58 +227,57 @@ struct sof_ipc_pcm_params {
 } __attribute__((packed));
 
 // Pipeline component IDs
-#define COMP_HOST    1
-#define COMP_DAI     2
-#define COMP_BUFFER  12
+// PCM_PARAMS (sof_ipc_pcm_params) frame format / direction field values
 #define FRAME_S16    0
-#define FRAME_S24    1
 #define FRAME_S32    2
-#define DAI_SSP      1
-#define DAI_DMIC     2
 #define DIR_PLAYBACK 0
 #define DIR_CAPTURE  1
-#define TIME_TIMER   1
 
-// Pipeline 7: SSP1 playback (MAX98357A speaker)
-#define PIPE7_SCHED_ID   70
-#define PIPE7_HOST_ID    75
-#define PIPE7_BUF0_ID    71
-#define PIPE7_DAI_ID     74
-#define PIPE7_ID         7
+// ---------------------------------------------------------------------------
+// ADL topology graph (Redrix).  Three pipelines:
+//   P1  SSP1.OUT  speakers  : HOST -> BUF -> DAI(SSP1, s32le)  [4x MAX98390]
+//   P2  SSP0.OUT  headset   : HOST -> BUF -> DAI(SSP0, s24le)  [RT5682S]
+//   P3  DMIC0.IN  capture   : DAI(DMIC, s32le) -> BUF -> HOST  [DMIC, 4ch]
+// Component ids are self-assigned (the FW only needs a consistent graph);
+// they follow the ADL topology's period (1000us) and buffer caps (0x71).
+// ---------------------------------------------------------------------------
+#define PIPE_SPK_ID      1
+#define PIPE_SPK_SCHED   10
+#define PIPE_SPK_HOST    11
+#define PIPE_SPK_BUF     12
+#define PIPE_SPK_DAI     13
 
-// Pipeline 3: DMIC0 capture (internal microphone)
-#define PIPE3_SCHED_ID   30
-#define PIPE3_HOST_ID    35
-#define PIPE3_BUF0_ID    31
-#define PIPE3_DAI_ID     34
-#define PIPE3_ID         3
+#define PIPE_HP_ID       2
+#define PIPE_HP_SCHED    20
+#define PIPE_HP_HOST     21
+#define PIPE_HP_BUF      22
+#define PIPE_HP_DAI      23
 
-// Pipeline 1: SSP0 playback (RT5682 headphone output)
-// Using Linux kprobe comp_ids for Pipeline 1
-#define PIPE1_SCHED_ID   5     // Linux: scheduler comp_id=5
-#define PIPE1_HOST_ID    0     // Linux: host comp_id=0
-#define PIPE1_BUF0_ID    2     // Linux: first buffer comp_id=2
-#define PIPE1_DAI_ID     4     // Linux: DAI comp_id=4
-#define PIPE1_BUF1_ID    3     // unused (no PGA), kept for compat
-#define PIPE1_PGA_ID     1     // unused (no PGA), kept for compat
-#define PIPE1_ID         1
-#define COMP_VOLUME      5     // SOF_COMP_VOLUME
+#define PIPE_DMIC_ID     3
+#define PIPE_DMIC_SCHED  30
+#define PIPE_DMIC_HOST   31
+#define PIPE_DMIC_BUF    32
+#define PIPE_DMIC_DAI    33
 
-// Linux topology comp_ids (from kprobe IPC dump - auto-incremented from 0)
-#define LINUX_PIPE7_HOST_ID  34   // Pipeline 7 (speaker) host
-#define LINUX_PIPE1_HOST_ID  0    // Pipeline 1 (HP playback) host
-#define LINUX_PIPE2_HOST_ID  6    // Pipeline 2 (HP capture) host
-#define LINUX_PIPE3_HOST_ID  12   // Pipeline 3 (DMIC capture) host
+// firmware-side buffer size per pipeline (>= the 16384-byte host period)
+#define PIPE_BUF_SIZE    19200
 
-// Pipeline 2: SSP0 capture (RT5682 headset mic via SSP0)
-// Full chain: SSP0.IN(dai) → BUF2.0 → PGA2.0 → BUF2.1 → PCM0C(host)
-#define PIPE2_SCHED_ID   20
-#define PIPE2_HOST_ID    25
-#define PIPE2_BUF0_ID    21
-#define PIPE2_BUF1_ID    22
-#define PIPE2_PGA_ID     23
-#define PIPE2_DAI_ID     24
-#define PIPE2_ID         2
+// --- DAI_CONFIG numbers, from the ADL topology hw_configs ---------------
+// SSP0-Codec (RT5682S): I2S, 24 bit, mclk 19.2M, bclk 2.4M, 2 slots, width 25
+#define SSP0_MCLK_RATE   19200000
+#define SSP0_BCLK_RATE   2400000
+#define SSP0_TDM_SLOTS   2
+#define SSP0_SLOT_WIDTH  25
+#define SSP0_VALID_BITS  24
+#define SSP0_CLKS_CTRL   SOF_SSP_CLKCTRL_BCLK_ES      // topology token 500 = 0x80
+
+// SSP1-Codec (4x MAX98390): DSP_B, 32 bit, mclk 19.2M, bclk 6.144M, 4 slots
+#define SSP1_MCLK_RATE   19200000
+#define SSP1_BCLK_RATE   6144000
+#define SSP1_TDM_SLOTS   4
+#define SSP1_SLOT_WIDTH  32
+#define SSP1_VALID_BITS  32
+#define SSP1_CLKS_CTRL   0
 
 struct HdaBdlEntry {
     UInt32 addrLow, addrHigh, size, ioc;
@@ -331,7 +333,8 @@ bool RedrixSOFAudioDevice::init(OSDictionary *d) {
     sharedDmaBuf = nullptr; sharedBdlBuf = nullptr;
     capDmaBuf = nullptr; capBdlBuf = nullptr;
     flagsBuf = nullptr;
-    i2cPciDevice = nullptr; i2cBarMap = nullptr; i2cBase = nullptr;
+    i2cPciDevice = nullptr; i2cBarMap = nullptr; i2cBase = nullptr; i2cTarget = 0;
+    max98390MuteState = false;
     return true;
 }
 
@@ -457,11 +460,18 @@ fail:
     return false;
 }
 
-// ==================== I2C + RT5682 ====================
+// ==================== I2C bus (LPSS DesignWare) ====================
+//
+// Redrix: all five codecs sit on LPSS I2C0 (PCI 8086:51e8, 00:15.0):
+//   RT5682S  @ 0x1A        (headset codec, 16-bit reg / 16-bit value)
+//   MAX98390 @ 0x3A 0x3B 0x38 0x39  (speaker amps, 16-bit reg / 8-bit value)
+// DW_IC_TAR may only be written while the controller is disabled, so every
+// transaction starts with i2cSelect() which switches the target if needed.
 
 bool RedrixSOFAudioDevice::initI2C() {
-    // Find Intel LPSS I2C4 controller (PCI 8086:02c5)
-    // This is the bus where RT5682 lives (confirmed by Linux: PCI 00:19.0)
+    if (i2cBase) return true;      // already initialised (RT5682S and amps share it)
+
+    // Find the Intel LPSS I2C0 controller (PCI 8086:51e8)
     if (!i2cPciDevice) {
         OSDictionary *match = IOService::serviceMatching("IOPCIDevice");
         OSIterator *iter = IOService::getMatchingServices(match);
@@ -469,8 +479,8 @@ bool RedrixSOFAudioDevice::initI2C() {
             IOService *svc;
             while ((svc = (IOService *)iter->getNextObject())) {
                 IOPCIDevice *pci = OSDynamicCast(IOPCIDevice, svc);
-                if (pci && pci->configRead16(kIOPCIConfigVendorID) == 0x8086 &&
-                    pci->configRead16(kIOPCIConfigDeviceID) == 0x02c5) {
+                if (pci && pci->configRead16(kIOPCIConfigVendorID) == REDRIX_PCI_VID &&
+                    pci->configRead16(kIOPCIConfigDeviceID) == REDRIX_I2C_DID) {
                     i2cPciDevice = pci;
                     i2cPciDevice->retain();
                     break;
@@ -480,7 +490,7 @@ bool RedrixSOFAudioDevice::initI2C() {
         }
         if (match) match->release();
     }
-    if (!i2cPciDevice) { setProperty("I2C", "PCI 8086:02c5 not found"); return false; }
+    if (!i2cPciDevice) { setProperty("I2C", "PCI 8086:51e8 not found"); return false; }
 
     // Power up I2C controller: D0 state, bus master, memory enable
     i2cPciDevice->setBusMasterEnable(true);
@@ -512,8 +522,9 @@ bool RedrixSOFAudioDevice::initI2C() {
     // Fast mode SCL timing (for ~120MHz LPSS clock)
     wr32(i2cBase, DW_IC_FS_SCL_HCNT, 0x003C);
     wr32(i2cBase, DW_IC_FS_SCL_LCNT, 0x0082);
-    // Target address
-    wr32(i2cBase, DW_IC_TAR, RT5682_I2C_ADDR);
+    // Target address: headset codec first
+    wr32(i2cBase, DW_IC_TAR, RT5682S_I2C_ADDR);
+    i2cTarget = RT5682S_I2C_ADDR;
     // Disable all interrupts
     wr32(i2cBase, DW_IC_INTR_MASK, 0);
 
@@ -530,180 +541,387 @@ bool RedrixSOFAudioDevice::initI2C() {
     return true;
 }
 
-bool RedrixSOFAudioDevice::i2cWrite16(UInt16 reg, UInt16 val) {
+// Point the controller at a different slave address (DW_IC_TAR is only
+// writable while DW_IC_ENABLE == 0, like Linux i2c-dw does).
+bool RedrixSOFAudioDevice::i2cSelect(UInt16 addr) {
     if (!i2cBase) return false;
-    // Clear any pending errors
+    if (i2cTarget == addr) return true;
+
+    wr32(i2cBase, DW_IC_ENABLE, 0);
+    for (int t = 0; t < 100; t++) { if (!(rd32(i2cBase, DW_IC_ENABLE_STATUS) & 1)) break; IODelay(10); }
+    wr32(i2cBase, DW_IC_TAR, addr);
+    wr32(i2cBase, DW_IC_ENABLE, 1);
+    for (int t = 0; t < 100; t++) { if (rd32(i2cBase, DW_IC_ENABLE_STATUS) & 1) break; IODelay(10); }
+    i2cTarget = addr;
+    return true;
+}
+
+// One (combined) transaction: write wlen bytes, then read rlen bytes.
+// Returns false on a DesignWare TX abort.
+bool RedrixSOFAudioDevice::i2cXfer(UInt16 addr, const UInt8 *wbuf, UInt32 wlen,
+                                   UInt8 *rbuf, UInt32 rlen) {
+    if (!i2cBase) return false;
+    if (!i2cSelect(addr)) return false;
+
+    // clear stale state
     rd32(i2cBase, DW_IC_CLR_TX_ABRT);
     rd32(i2cBase, DW_IC_CLR_INTR);
+    for (int d = 0; d < 16 && rd32(i2cBase, DW_IC_RXFLR) > 0; d++)
+        rd32(i2cBase, DW_IC_DATA_CMD);
+    for (int t = 0; t < 1000; t++) { if (rd32(i2cBase, DW_IC_STATUS) & DW_IC_STATUS_TFE) break; IODelay(10); }
 
-    // Write 4 bytes: reg_hi, reg_lo, val_hi, val_lo
-    UInt8 bytes[4] = { (UInt8)(reg >> 8), (UInt8)(reg & 0xFF),
-                       (UInt8)(val >> 8), (UInt8)(val & 0xFF) };
-    for (int i = 0; i < 4; i++) {
-        UInt32 cmd = bytes[i];
-        if (i == 3) cmd |= DW_IC_DATA_CMD_STOP;
-        // Wait for TX FIFO not full
+    // write phase
+    for (UInt32 i = 0; i < wlen; i++) {
         for (int t = 0; t < 1000; t++) { if (rd32(i2cBase, DW_IC_STATUS) & DW_IC_STATUS_TFNF) break; IODelay(10); }
+        UInt32 cmd = wbuf[i];
+        if (rlen == 0 && i == wlen - 1) cmd |= DW_IC_DATA_CMD_STOP;
         wr32(i2cBase, DW_IC_DATA_CMD, cmd);
     }
-    // Wait for TX complete
-    for (int t = 0; t < 1000; t++) { if (rd32(i2cBase, DW_IC_STATUS) & DW_IC_STATUS_TFE) break; IODelay(10); }
-    IODelay(100);
-    bool ok = (rd32(i2cBase, DW_IC_RAW_INTR_STAT) & (1U << 6)) == 0;
-    if (!ok) rd32(i2cBase, DW_IC_CLR_TX_ABRT); // clear abort for next transaction
+
+    // read phase (RESTART on the first byte, STOP on the last)
+    for (UInt32 i = 0; i < rlen; i++) {
+        for (int t = 0; t < 1000; t++) { if (rd32(i2cBase, DW_IC_STATUS) & DW_IC_STATUS_TFNF) break; IODelay(10); }
+        UInt32 cmd = DW_IC_DATA_CMD_READ;
+        if (i == 0) cmd |= DW_IC_DATA_CMD_RESTART;
+        if (i == rlen - 1) cmd |= DW_IC_DATA_CMD_STOP;
+        wr32(i2cBase, DW_IC_DATA_CMD, cmd);
+    }
+
+    if (rlen) {
+        for (UInt32 i = 0; i < rlen; i++) {
+            for (int t = 0; t < 1000; t++) { if (rd32(i2cBase, DW_IC_RXFLR) > 0) break; IODelay(10); }
+            rbuf[i] = (UInt8)rd32(i2cBase, DW_IC_DATA_CMD);
+        }
+    } else {
+        for (int t = 0; t < 1000; t++) { if (rd32(i2cBase, DW_IC_STATUS) & DW_IC_STATUS_TFE) break; IODelay(10); }
+        IODelay(100);
+    }
+
+    bool ok = (rd32(i2cBase, DW_IC_RAW_INTR_STAT) & DW_IC_RAW_TX_ABRT) == 0;
+    if (!ok) rd32(i2cBase, DW_IC_CLR_TX_ABRT);
     return ok;
 }
 
-UInt16 RedrixSOFAudioDevice::i2cRead16(UInt16 reg) {
-    if (!i2cBase) return 0;
-    rd32(i2cBase, DW_IC_CLR_TX_ABRT);
-    rd32(i2cBase, DW_IC_CLR_INTR);
+// --- RT5682S 16/16-bit register access -------------------------------------
 
-    // Drain any stale RX FIFO data (prevents stale reads after write bursts)
-    for (int d = 0; d < 16 && rd32(i2cBase, DW_IC_RXFLR) > 0; d++)
-        rd32(i2cBase, DW_IC_DATA_CMD);
-
-    // Wait for bus idle (TX FIFO empty + bus not busy)
-    for (int t = 0; t < 1000; t++) { if (rd32(i2cBase, DW_IC_STATUS) & DW_IC_STATUS_TFE) break; IODelay(10); }
-
-    // Write register address (2 bytes), then read 2 bytes
-    UInt8 addr[2] = { (UInt8)(reg >> 8), (UInt8)(reg & 0xFF) };
-    for (int i = 0; i < 2; i++) {
-        for (int t = 0; t < 1000; t++) { if (rd32(i2cBase, DW_IC_STATUS) & DW_IC_STATUS_TFNF) break; IODelay(10); }
-        wr32(i2cBase, DW_IC_DATA_CMD, addr[i]);
-    }
-    // Issue 2 read commands: first with RESTART, last with STOP
-    for (int t = 0; t < 1000; t++) { if (rd32(i2cBase, DW_IC_STATUS) & DW_IC_STATUS_TFNF) break; IODelay(10); }
-    wr32(i2cBase, DW_IC_DATA_CMD, DW_IC_DATA_CMD_READ | DW_IC_DATA_CMD_RESTART);
-    for (int t = 0; t < 1000; t++) { if (rd32(i2cBase, DW_IC_STATUS) & DW_IC_STATUS_TFNF) break; IODelay(10); }
-    wr32(i2cBase, DW_IC_DATA_CMD, DW_IC_DATA_CMD_READ | DW_IC_DATA_CMD_STOP);
-
-    // Read 2 bytes from RX FIFO
-    UInt8 hi = 0, lo = 0;
-    for (int t = 0; t < 1000; t++) { if (rd32(i2cBase, DW_IC_RXFLR) > 0) break; IODelay(10); }
-    hi = (UInt8)rd32(i2cBase, DW_IC_DATA_CMD);
-    for (int t = 0; t < 1000; t++) { if (rd32(i2cBase, DW_IC_RXFLR) > 0) break; IODelay(10); }
-    lo = (UInt8)rd32(i2cBase, DW_IC_DATA_CMD);
-    return ((UInt16)hi << 8) | lo;
+bool RedrixSOFAudioDevice::i2cWrite16At(UInt16 addr, UInt16 reg, UInt16 val) {
+    UInt8 b[4] = { (UInt8)(reg >> 8), (UInt8)(reg & 0xFF),
+                   (UInt8)(val >> 8), (UInt8)(val & 0xFF) };
+    return i2cXfer(addr, b, 4, NULL, 0);
 }
 
-bool RedrixSOFAudioDevice::initRT5682() {
-    if (!initI2C()) return false;
+UInt16 RedrixSOFAudioDevice::i2cRead16At(UInt16 addr, UInt16 reg) {
+    UInt8 w[2] = { (UInt8)(reg >> 8), (UInt8)(reg & 0xFF) };
+    UInt8 r[2] = { 0, 0 };
+    if (!i2cXfer(addr, w, 2, r, 2)) return 0xFFFF;
+    return ((UInt16)r[0] << 8) | r[1];
+}
 
-    // Step 0: Enable I2C mode (RT5682 requires this before any register access)
-    // Linux: regmap_write(regmap, RT5682_I2C_MODE, 0x1); usleep_range(10000,15000);
-    IOSleep(300); // power-on settle time
-    i2cWrite16(0xFFFF, 0x0001); // RT5682_I2C_MODE = 1
-    IOSleep(15);
+// read-modify-write, like Linux regmap_update_bits()
+void RedrixSOFAudioDevice::rt5682sUpdateBits(UInt16 reg, UInt16 mask, UInt16 val) {
+    UInt16 cur = i2cRead16(reg);
+    UInt16 out = (UInt16)((cur & ~mask) | (val & mask));
+    if (out != cur) i2cWrite16(reg, out);
+}
 
-    // Step 1: Verify Device ID (with diagnostic)
-    UInt16 devId = i2cRead16(RT5682_DEVICE_ID);
-    { UInt32 rawStat = rd32(i2cBase, DW_IC_RAW_INTR_STAT);
-      UInt32 rxflr = rd32(i2cBase, DW_IC_RXFLR);
-      char d[64]; snprintf(d, sizeof(d), "0x%04x (raw_intr=0x%x rxflr=%u)", devId, rawStat, rxflr);
-      setProperty("RT5682-ID", d); }
-    if (devId != 0x6530) { setProperty("RT5682", "Wrong device ID"); return false; }
+// --- MAX98390 16/8-bit register access -------------------------------------
 
-    // Step 2: Calibration (from rt5682_calibrate in Linux)
-    // rt5682_reset(): RESET + re-enable I2C_MODE (mandatory after reset!)
-    i2cWrite16(0x0000, 0x0000); // RESET
-    IOSleep(300);
-    i2cWrite16(0xFFFF, 0x0001); // I2C_MODE = 1 (Linux rt5682.c:819)
-    IOSleep(15);
+bool RedrixSOFAudioDevice::max98390Write(UInt16 addr, UInt16 reg, UInt8 val) {
+    UInt8 b[3] = { (UInt8)(reg >> 8), (UInt8)(reg & 0xFF), val };
+    return i2cXfer(addr, b, 3, NULL, 0);
+}
 
-    i2cWrite16(0x0008, 0x000F); // I2C_CTRL
-    i2cWrite16(0x0063, 0xA2AF); // PWR_ANLG_1
-    IOSleep(15);
-    i2cWrite16(0x0063, 0xF2AF); // PWR_ANLG_1 + fast VREF
-    i2cWrite16(0x0094, 0x0300); // MICBIAS_2
-    i2cWrite16(0x0080, 0x8000); // GLB_CLK = RCCLK
-    i2cWrite16(0x0061, 0x0100); // PWR_DIG_1: LDO
-    i2cWrite16(0x01C1, 0x3800); // HP_IMP_SENS_CTRL_19
-    i2cWrite16(0x013A, 0x3000); // CHOP_DAC
-    i2cWrite16(0x013C, 0x7005); // CALIB_ADC_CTRL
-    i2cWrite16(0x0026, 0x686C); // STO1_ADC_MIXER
-    i2cWrite16(0x0044, 0x0D0D); // CAL_REC
-    i2cWrite16(0x01DF, 0x0321); // HP_CALIB_CTRL_2
-    i2cWrite16(0x01DB, 0x0004); // HP_LOGIC_CTRL_2
-    i2cWrite16(0x01DE, 0x7C00); // HP_CALIB_CTRL_1
-    i2cWrite16(0x01E0, 0x06A1); // HP_CALIB_CTRL_3
-    i2cWrite16(0x002B, 0x0311); // A_DAC1_MUX
-    i2cWrite16(0x01DE, 0x7C00); // HP_CALIB_CTRL_1
-    i2cWrite16(0x01DE, 0xFC00); // HP_CALIB_CTRL_1: start calibration
+bool RedrixSOFAudioDevice::max98390Read(UInt16 addr, UInt16 reg, UInt8 *val) {
+    UInt8 w[2] = { (UInt8)(reg >> 8), (UInt8)(reg & 0xFF) };
+    UInt8 r = 0;
+    if (!i2cXfer(addr, w, 2, &r, 1)) return false;
+    *val = r;
+    return true;
+}
 
-    // Poll calibration complete (bit 15 of 0x01EA clears)
+void RedrixSOFAudioDevice::max98390UpdateBits(UInt16 addr, UInt16 reg, UInt8 mask, UInt8 val) {
+    UInt8 cur = 0;
+    if (!max98390Read(addr, reg, &cur)) return;
+    UInt8 out = (UInt8)((cur & ~mask) | (val & mask));
+    if (out != cur) max98390Write(addr, reg, out);
+}
+
+// ==================== RT5682S headset codec ====================
+//
+// Ported from sound/soc/codecs/rt5682s.c (rt5682s_i2c_probe, rt5682s_reset,
+// rt5682s_apply_patch_list, rt5682s_calibrate, rt5682s_set_jack_detect,
+// rt5682s_set_dai_fmt, rt5682s_hw_params, rt5682s_set_tdm_slot,
+// rt5682s_hp_amp_event, rt5682s_set_component_pll/sysclk).
+
+void RedrixSOFAudioDevice::rt5682sCalibrate() {
+    // rt5682s_calibrate(): rt5682s.c:3008-3049
+    for (unsigned i = 0; i < sizeof(rt5682s_calib_pre) / sizeof(rt5682s_calib_pre[0]); i++) {
+        if (i == 1) IOSleep(15);       // usleep_range(15000, 20000) before 0xfa80
+        i2cWrite16(rt5682s_calib_pre[i].reg, rt5682s_calib_pre[i].val);
+    }
+    // poll HP_CALIB_ST_1 bit15 clear (max 60 x 10ms)
     for (int t = 0; t < 60; t++) {
-        if (!(i2cRead16(0x01EA) & 0x8000)) break;
+        if (!(i2cRead16(RT5682S_REG_HP_CALIB_ST_1) & 0x8000)) break;
         IOSleep(10);
     }
+    for (unsigned i = 0; i < sizeof(rt5682s_calib_post) / sizeof(rt5682s_calib_post[0]); i++)
+        i2cWrite16(rt5682s_calib_post[i].reg, rt5682s_calib_post[i].val);
+}
 
-    // Restore defaults after calibration
-    i2cWrite16(0x0063, 0x002F); // PWR_ANLG_1
-    i2cWrite16(0x0094, 0x0080); // MICBIAS_2
-    i2cWrite16(0x0080, 0x0000); // GLB_CLK
-    i2cWrite16(0x0061, 0x0000); // PWR_DIG_1
-    i2cWrite16(0x013A, 0x2000); // CHOP_DAC
-    i2cWrite16(0x013C, 0x2005); // CALIB_ADC_CTRL
-    i2cWrite16(0x0026, 0xC0C4); // STO1_ADC_MIXER
-    i2cWrite16(0x0044, 0x0C0C); // CAL_REC
+void RedrixSOFAudioDevice::rt5682sInitJackDetect() {
+    // rt5682s_set_jack_detect(), JD1 branch (rt5682s.c:959-998)
+    rt5682sUpdateBits(RT5682S_REG_CBJ_CTRL_5, 0x0700, 0x0600);   // JD_FAST_OFF_SRC = JDH
+    rt5682sUpdateBits(RT5682S_REG_CBJ_CTRL_2, 0x0070, 0x0040);   // EXT_JD_SRC = MANUAL
+    rt5682sUpdateBits(RT5682S_REG_CBJ_CTRL_1,
+                      0x8000 | 0x1000 | 0x0100 | 0x0002,        // EMB_JD | DET_TYPE | POL_FAST_OFF | MIC_CAP
+                      0x8000 | 0x1000 | 0x0000 | 0x0002);       // EMB_JD_EN | DET_TYPE | POL_LOW | MIC_CAP_HS
+    rt5682sUpdateBits(RT5682S_REG_SAR_IL_CMD_1, 0x1000, 0x1000);  // SAR_POW_EN
+    rt5682sUpdateBits(RT5682S_REG_GPIO_CTRL_1, 0xC000, 0x4000);   // GP1 = IRQ
+    rt5682sUpdateBits(RT5682S_REG_PWR_ANLG_3, 0x0001, 0x0001);    // PWR_BGLDO
+    rt5682sUpdateBits(RT5682S_REG_PWR_ANLG_2, 0x0001, 0x0001);    // PWR_JD enable
+    rt5682sUpdateBits(RT5682S_REG_RC_CLK_CTRL, 0xC000, 0xC000);   // POW_IRQ | POW_JDH
+    rt5682sUpdateBits(RT5682S_REG_IRQ_CTRL_2, 0xA000, 0x8000);    // JD1_EN, JD1_POL_NOR
+    // 4-button headset button windows (btndet_delay = 16)
+    rt5682sUpdateBits(RT5682S_REG_4BTN_IL_CMD_4, 0x7F7F, (16 << 8) | 16);
+    rt5682sUpdateBits(RT5682S_REG_4BTN_IL_CMD_5, 0x7F7F, (16 << 8) | 16);
+    rt5682sUpdateBits(RT5682S_REG_4BTN_IL_CMD_6, 0x7F7F, (16 << 8) | 16);
+    rt5682sUpdateBits(RT5682S_REG_4BTN_IL_CMD_7, 0x7F7F, (16 << 8) | 16);
+}
 
-    // Step 3: Apply patch list (from rt5682_apply_patch_list)
-    i2cWrite16(0x01C1, 0x1000);
-    i2cWrite16(0x0100, 0xA020);
-    i2cWrite16(0x0008, 0x000F);
-    i2cWrite16(0x0156, 0x8266);
-    i2cWrite16(0x0210, 0x22B7);
-    i2cWrite16(0x0212, 0x0365);
-    i2cWrite16(0x0215, 0x0110);
-    i2cWrite16(0x0125, 0x0210);
-    i2cWrite16(0x01DB, 0x0007);
-    i2cWrite16(0x0211, 0xAC00);
-    i2cWrite16(0x0016, 0x0104);
+void RedrixSOFAudioDevice::rt5682sInitDai() {
+    // set_dai_fmt(): I2S, codec is BCLK/FSYNC consumer (SSP0 is the master)
+    rt5682sUpdateBits(RT5682S_REG_I2S1_SDP, 0x0007, 0x0000);        // I2S_DF = I2S
+    rt5682sUpdateBits(RT5682S_REG_TDM_TCON_CTRL_1, 0x0001, 0x0000); // TDM_MS = slave
+    rt5682sUpdateBits(RT5682S_REG_TDM_TCON_CTRL_1, 0xB800, 0x0000); // TDM DF=I2S, S_BP=normal
+    rt5682sUpdateBits(RT5682S_REG_TDM_TCON_CTRL_1, 0x0002, 0x0000); // TDM_M_LP = normal
+    // hw_params(): 24-bit, stereo
+    rt5682sUpdateBits(RT5682S_REG_I2S1_SDP, 0x0070, 0x0020);        // I2S1_DL_24
+    rt5682sUpdateBits(RT5682S_REG_I2S1_SDP, 0x0080, 0x0000);        // mono off
+    // set_tdm_slot(slots=2, slot_width=24): 2ch (no bits), TDM_CL_24, TX/RX_CHL_24
+    rt5682sUpdateBits(RT5682S_REG_TDM_CTRL, 0x3303, 0x0000);
+    rt5682sUpdateBits(RT5682S_REG_TDM_TCON_CTRL_1, 0x0030, 0x0020); // TDM_CL_24
+    rt5682sUpdateBits(RT5682S_REG_I2S1_SDP, 0x7700, 0x2200);        // TX_CHL_24 | RX_CHL_24
+    rt5682sUpdateBits(RT5682S_REG_TDM_ADDA_CTRL_2, 0x0080, 0x0000); // TDM_EN = 0 (no masks)
+}
 
-    // Step 4: Post-probe config (from rt5682_i2c_probe)
-    i2cWrite16(0x008E, 0x0000); // DEPOP_1
-    i2cWrite16(0x0063, 0x002C); // PWR_ANLG_1: LDO1_12V + HP_5X
-    i2cWrite16(0x0094, 0x0080); // MICBIAS_2
-    i2cWrite16(0x00C0, 0x6960); // GPIO_CTRL_1 (matches Linux)
-    i2cWrite16(0x0145, 0x0000); // TEST_MODE_CTRL_1
-    i2cWrite16(0x0125, 0x0220); // CHARGE_PUMP_1: CP_CLK_HP_300KHz
-    i2cWrite16(0x006E, 0x1000); // DMIC_CTRL_1: FIFO_CLK_DIV_2
+bool RedrixSOFAudioDevice::initRT5682S() {
+    if (!initI2C()) return false;
 
-    // Steps 5+9 (PLL + HP power) DEFERRED to startPlayback()
-    // Reason: MCLK only exists when SSP0 is streaming (confirmed on Linux:
-    // CLK_DET=0x8001 during playback, 0x0000 after stop).
-    // PLL needs MCLK to lock, so must configure after TRIG_START.
+    // rt5682s_i2c_probe(): usleep_range(50000, 55000) before the ID read
+    IOSleep(60);
 
-    // Step 6: I2S1 format (24-bit I2S, matches Linux 0xA220)
-    i2cWrite16(0x0070, 0xA220); // I2S1_SDP: I2S, 24-bit
+    UInt16 devId = i2cRead16(RT5682S_REG_DEVICE_ID);
+    { char d[64]; snprintf(d, sizeof(d), "0x%04x", devId); setProperty("RT5682-ID", d); }
+    if (devId != RT5682S_ID_VALUE) { setProperty("RT5682", "Wrong device ID"); return false; }
 
-    // Step 7: TDM/ADDA registers (from Linux regmap - control DAC data routing)
-    i2cWrite16(0x0073, 0x1001); // ADDA_CLK_1
-    i2cWrite16(0x0075, 0x0002); // I2S1_F_DIV_1
-    i2cWrite16(0x0076, 0x0001); // I2S1_F_DIV_2
-    i2cWrite16(0x007b, 0x0080); // TDM_ADDA_CTRL_2
-    i2cWrite16(0x007c, 0x0100); // TDM_ADDA_CTRL_3
-    i2cWrite16(0x007e, 0x0020); // TDM_ADDA_CTRL_5
-    i2cWrite16(0x0071, 0xC000); // I2S2_SDP
-    i2cWrite16(0x008f, 0x1000); // DEPOP_2
-    i2cWrite16(0x008c, 0x0003); // PLL_TRACK_11
-    i2cWrite16(0x0083, 0x3100); // PLL_TRACK_1
-    i2cWrite16(0x0084, 0x1100); // PLL_TRACK_2
-    i2cWrite16(0x0085, 0x1000); // PLL_TRACK_3
-    i2cWrite16(0x0086, 0x0005); // PLL_TRACK_4
+    // reset + patch list
+    i2cWrite16(RT5682S_REG_RESET, 0x0000);
+    IODelay(500);
+    for (unsigned i = 0; i < sizeof(rt5682s_patch_list) / sizeof(rt5682s_patch_list[0]); i++)
+        i2cWrite16(rt5682s_patch_list[i].reg, rt5682s_patch_list[i].val);
 
-    // Step 8: DAC volume
-    i2cWrite16(0x0019, 0xAFAF); // DAC1_DIG_VOL: 0dB both channels
+    // probe: DLDO current limit, settle, calibrate, then the post-calibration tail
+    rt5682sUpdateBits(RT5682S_REG_PWR_DIG_2, 0x0080, 0x0000);       // DLDO_I_LIMIT_DIS
+    IOSleep(22);
+    rt5682sCalibrate();
+    rt5682sUpdateBits(RT5682S_REG_MICBIAS_2, 0x0300, 0x0100);       // PWR_CLK25M_PD | PWR_CLK1M_PU
+    rt5682sUpdateBits(RT5682S_REG_PWR_ANLG_1, 0x0080, 0x0080);      // PWR_BG
+    rt5682sUpdateBits(RT5682S_REG_HP_LOGIC_CTRL_2, 0x0003, 0x0003); // HP_SIG_SRC_1BIT_CTL
+    rt5682sUpdateBits(RT5682S_REG_HP_CHARGE_PUMP_2, 0x0300, 0x0200); // PM_HP_HV
+    rt5682sUpdateBits(RT5682S_REG_HP_AMP_DET_CTL_1, 0x0070, 0x0020); // CP_SW_SIZE_M
 
-    // Step 9: Jack detection init (from Linux rt5682_set_jack_detect)
-    i2cWrite16(0x009F, 0xD000); // RC_CLK_CTRL: POW_IRQ | POW_JDH | POW_ANA
-    i2cWrite16(0x0064, (i2cRead16(0x0064) | 0x0008)); // PWR_ANLG_2: enable PWR_JDH (bit 3)
-    i2cWrite16(0x00B7, 0x8000); // IRQ_CTRL_2: JD1_EN=1, JD1_POL=normal
-    i2cWrite16(0x00F6, 0x0100); // JD_CTRL_1: enable JD1
+    rt5682sInitJackDetect();
+    rt5682sInitDai();
+
+    // output routing: DAC1 MIX DAC1 switches on, DAC L1/R1 source = DAC1
+    rt5682sUpdateBits(RT5682S_REG_AD_DA_MIXER, 0x4000 | 0x0040, 0x4000 | 0x0040);
+    rt5682sUpdateBits(RT5682S_REG_A_DAC1_MUX, 0x0011, 0x0011);
 
     setProperty("RT5682", "Init OK");
     return true;
 }
+
+// Soft mute / unmute of the headphone amp (HP_CTRL_1 L/R mute bits)
+void RedrixSOFAudioDevice::rt5682sMute(bool mute) {
+    if (!i2cBase) return;
+    rt5682sUpdateBits(RT5682S_REG_HP_CTRL_1, 0x8080, mute ? 0x8080 : 0x0000);
+}
+
+// Headphone power-up/-down. Mirrors the DAPM end-state of rt5682s.c for the
+// "AIF1 Playback -> DAC1 -> HP Amp -> HPOL/HPOR" path with MCLK = 19.2 MHz:
+// PLLB produces 24.576 MHz (48 kHz x 512), SYSCLK = PLL2.
+bool RedrixSOFAudioDevice::rt5682sHeadphonePower(bool on) {
+    if (!i2cBase) return false;
+
+    if (on) {
+        // ---- PLLB: 19.2 MHz -> 24.576 MHz  (pllb_table {19200000,24576000,2,6,3})
+        rt5682sUpdateBits(RT5682S_REG_GLB_CLK, 0x0300, 0x0000);          // PLL_SRC = MCLK
+        rt5682sUpdateBits(RT5682S_REG_PLL_CTRL_3, 0x03FF, 6);            // PLLB_N = 6
+        rt5682sUpdateBits(RT5682S_REG_PLL_CTRL_4, 0x1F1F, (2 << 8) | 3); // PLLB_M = 2, K = 3
+        rt5682sUpdateBits(RT5682S_REG_PLL_CTRL_6, 0x3C00, 0x0000);       // sel_ps|byp_ps|m_bp|k_bp = 0
+        rt5682sUpdateBits(RT5682S_REG_PLL_CTRL_7, 0x0001, 0x0001);       // PLLB_SRC = DFIN
+        // rt5682s_set_pllb_power(1)
+        rt5682sUpdateBits(RT5682S_REG_PWR_ANLG_3, 0x4000 | 0x1000 | 0x0020,
+                                                    0x4000 | 0x1000 | 0x0020); // LDO/BIAS/PWR_PLLB
+        rt5682sUpdateBits(RT5682S_REG_PWR_ANLG_3, 0x0080, 0x0080);             // RSTB_PLLB
+        IOSleep(1);
+
+        // ---- SYSCLK = PLL2, I2S master clock source = PLL2
+        rt5682sUpdateBits(RT5682S_REG_GLB_CLK, 0xE000, 0x4000);       // SCLK_SRC = PLL2 (2 << 13)
+        rt5682sUpdateBits(RT5682S_REG_ADDA_CLK_1, 0x0070, 0x0020);    // I2S_M_CLK_SRC = PLL2
+        rt5682sUpdateBits(RT5682S_REG_I2S2_M_CLK_CTRL_1, 0x0070, 0x0020);
+
+        // ---- set_filter_clk(): FILTER_CLK_DIV + ADC/DAC OSR for 24.576 MHz
+        rt5682sUpdateBits(RT5682S_REG_PWR_DIG_2, 0x0F00, 10 << 8);    // FILTER_CLK_DIV
+        rt5682sUpdateBits(RT5682S_REG_ADDA_CLK_1, 0xF000, 1 << 12);   // ADC_OSR
+        rt5682sUpdateBits(RT5682S_REG_ADDA_CLK_1, 0x000F, 1 << 0);    // DAC_OSR
+
+        // ---- supplies / power
+        rt5682sUpdateBits(RT5682S_REG_PWR_ANLG_3, 0x0100 | 0x0002 | 0x0004,
+                                                  0x0100 | 0x0002 | 0x0004); // LDO|LDO_MB1|LDO_MB2
+        rt5682sUpdateBits(RT5682S_REG_PWR_ANLG_2, 0x8000, 0x8000);    // MCLK0 detect power
+        rt5682sUpdateBits(RT5682S_REG_CLK_DET, 0x8000, 0x8000);       // SYS_CLK_DET
+        rt5682sUpdateBits(RT5682S_REG_PWR_DIG_1, 0x8000, 0x8000);     // PWR_I2S1
+        rt5682sUpdateBits(RT5682S_REG_PWR_DIG_2, 0x0400, 0x0400);     // DAC Stereo1 filter
+        rt5682sUpdateBits(RT5682S_REG_PWR_DIG_1, 0x0800 | 0x0400,
+                                                  0x0800 | 0x0400);  // DAC L1 | DAC R1
+
+        // ---- HP amp: rt5682s_hp_amp_event(POST_PMU)
+        rt5682sUpdateBits(RT5682S_REG_DEPOP_1, 0x0060, 0x0060);       // OUT_HP_L_EN | OUT_HP_R_EN
+        IOSleep(15);
+        rt5682sUpdateBits(RT5682S_REG_DEPOP_1, 0x001B, 0x001B);       // LDO_PUMP|PUMP|CAPLESS L/R
+        i2cWrite16(RT5682S_REG_BIAS_CUR_CTRL_11, 0x6666);
+        i2cWrite16(RT5682S_REG_BIAS_CUR_CTRL_12, 0xA82A);
+        rt5682sUpdateBits(RT5682S_REG_HP_CTRL_2, 0x6001, 0x6001);     // HPO L/R path + ip en gating
+        IOSleep(5);
+        rt5682sUpdateBits(RT5682S_REG_HP_AMP_DET_CTL_1, 0x0070, 0x0050); // CP_SW_SIZE_L|S
+        rt5682sMute(false);
+    } else {
+        rt5682sMute(true);
+        rt5682sUpdateBits(RT5682S_REG_HP_CTRL_2, 0x6001, 0x0000);
+        rt5682sUpdateBits(RT5682S_REG_HP_AMP_DET_CTL_1, 0x0070, 0x0020); // CP_SW_SIZE_M
+        rt5682sUpdateBits(RT5682S_REG_DEPOP_1, 0x001B, 0x0000);
+        rt5682sUpdateBits(RT5682S_REG_DEPOP_1, 0x0060, 0x0000);
+        rt5682sUpdateBits(RT5682S_REG_PWR_DIG_1, 0x0C00 | 0x8000, 0x0000);
+        rt5682sUpdateBits(RT5682S_REG_PWR_DIG_2, 0x0400, 0x0000);
+        rt5682sUpdateBits(RT5682S_REG_PWR_ANLG_3, 0x4000 | 0x1000 | 0x0020 | 0x0080, 0x0000);
+    }
+    return true;
+}
+
+// ==================== MAX98390 speaker amps (4x) ====================
+//
+// Ported from sound/soc/codecs/max98390.c (max98390_i2c_probe, max98390_probe,
+// max98390_init_regs, max98390_dsm_init, max98390_dai_hw_params,
+// max98390_set_clock, max98390_dai_tdm_slot, max98390_dac_event) and
+// sound/soc/intel/boards/sof_maxim_common.c.
+//
+// Linux talks to the amps in plain I2S (2ch x 32 bit, 64 BCLK/LRCLK): all
+// four amps listen to SSP1 and each selects its own channel via
+// PCM_CH_SRC_1.RX_CH_SRC ("Left/Right/Tweeter Left/Right DAI Sel Mux").
+// The DSM bins (dsm_param_*.bin) do not exist on this board, so - exactly
+// like Linux - DSM defaults are used and only the per-amp r0 / temperature
+// calibration from the SSDT _DSD is written.
+
+bool RedrixSOFAudioDevice::initMax98390() {
+    if (!initI2C()) return false;
+
+    int ok = 0;
+    for (unsigned i = 0; i < REDRIX_NUM_AMPS; i++) {
+        const struct RedrixAmp *amp = &redrix_amps[i];
+        UInt16 a = amp->i2cAddr;
+
+        // --- probe: revision ID (0x24FF == 0x42) ---
+        UInt8 rev = 0;
+        if (!max98390Read(a, MAX98390_REG_REV_ID, &rev) || rev != MAX98390_REV_ID_VALUE) {
+            char d[64]; snprintf(d, sizeof(d), "0x%02x@0x%02x", rev, a);
+            setProperty("MAX98390-Err", d);
+            continue;
+        }
+
+        // --- software reset, then 20 ms settle (max98390_probe) ---
+        max98390Write(a, MAX98390_REG_SOFTWARE_RESET, 0x01);
+        IOSleep(20);
+
+        // --- max98390_init_regs() ---
+        for (unsigned r = 0; r < sizeof(max98390_init_regs) / sizeof(max98390_init_regs[0]); r++)
+            max98390Write(a, max98390_init_regs[r].reg, (UInt8)max98390_init_regs[r].val);
+
+        // voltage / current sense slot select: PCM_CH_SRC_2 = (imon << 4 | vmon)
+        max98390Write(a, MAX98390_REG_PCM_CH_SRC_2,
+                      (UInt8)((amp->imonSlot << 4) | amp->vmonSlot));
+        // TX Hi-Z = 0 and TX enable = 1 for both sense slots
+        for (int s = 0; s < 2; s++) {
+            UInt8 slot = (s == 0) ? amp->vmonSlot : amp->imonSlot;
+            if (slot < 8) {
+                max98390UpdateBits(a, MAX98390_REG_PCM_TX_HIZ_CTRL_A, (UInt8)(1 << slot), 0);
+                max98390UpdateBits(a, MAX98390_REG_PCM_TX_EN_A,
+                                   (UInt8)(1 << slot), (UInt8)(1 << slot));
+            } else {
+                max98390UpdateBits(a, MAX98390_REG_PCM_TX_HIZ_CTRL_B, (UInt8)(1 << (slot - 8)), 0);
+                max98390UpdateBits(a, MAX98390_REG_PCM_TX_EN_B,
+                                   (UInt8)(1 << (slot - 8)), (UInt8)(1 << (slot - 8)));
+            }
+        }
+
+        // --- DSM calibration from the _DSD (max98390_probe) ---
+        max98390Write(a, MAX98390_REG_RECIP_RDC_ROOM_BYTE0, (UInt8)(amp->r0Calib & 0xFF));
+        max98390Write(a, MAX98390_REG_RECIP_RDC_ROOM_BYTE1, (UInt8)((amp->r0Calib >> 8) & 0xFF));
+        max98390Write(a, MAX98390_REG_RECIP_RDC_ROOM_BYTE2, (UInt8)((amp->r0Calib >> 16) & 0xFF));
+        max98390Write(a, MAX98390_REG_ROOM_TEMPERATURE_BYTE1, (UInt8)((amp->tempCalib >> 8) & 0xFF));
+        max98390Write(a, MAX98390_REG_ROOM_TEMPERATURE_BYTE0, (UInt8)(amp->tempCalib & 0xFF));
+
+        // --- TDM: 4 slots x 32 bit, 48 kHz (max98390_dai_tdm_slot + set_clock) ---
+        max98390UpdateBits(a, MAX98390_REG_PCM_MODE_CFG, (UInt8)MAX98390_CHANSZ_MASK,
+                           (UInt8)MAX98390_CHANSZ_32);
+        max98390UpdateBits(a, MAX98390_REG_PCM_SR_SETUP, (UInt8)MAX98390_SR_MASK,
+                           (UInt8)MAX98390_SR_48000);
+        max98390UpdateBits(a, MAX98390_REG_PCM_CLK_SETUP, (UInt8)MAX98390_BSEL_MASK,
+                           (UInt8)MAX98390_BSEL_128BCLK);
+        // RX slots: every amp receives slots 0+1 (rx_mask 0x3)
+        max98390UpdateBits(a, MAX98390_REG_PCM_RX_EN_A, 0xFF, (UInt8)MAX98390_TDM_RX_MASK);
+        max98390UpdateBits(a, MAX98390_REG_PCM_RX_EN_B, 0xFF, 0x00);
+        // TX (V/I sense) slots: TX Hi-Z = ~tx_mask, one own slot per amp
+        max98390UpdateBits(a, MAX98390_REG_PCM_TX_HIZ_CTRL_A, 0xFF,
+                           (UInt8)(~amp->txSlotMask & 0xFF));
+        max98390UpdateBits(a, MAX98390_REG_PCM_TX_HIZ_CTRL_B, 0xFF, 0x00);
+        // channel select ("DAI Sel Mux": Left for the L amps, Right for the R amps)
+        max98390UpdateBits(a, MAX98390_REG_PCM_CH_SRC_1, 0x03, amp->rxChSrc);
+
+        ok++;
+    }
+
+    { char d[48]; snprintf(d, sizeof(d), "%d/%d amps", ok, (int)REDRIX_NUM_AMPS);
+      setProperty("MAX98390", d); }
+    max98390MuteState = false;
+    return ok > 0;
+}
+
+// Playback enable/disable (max98390_dac_event POST_PMU / POST_PMD)
+void RedrixSOFAudioDevice::max98390Enable(bool on) {
+    if (!i2cBase) return;
+    for (unsigned i = 0; i < REDRIX_NUM_AMPS; i++) {
+        UInt16 a = redrix_amps[i].i2cAddr;
+        if (on) {
+            max98390UpdateBits(a, MAX98390_REG_AMP_EN,    MAX98390_AMP_EN_MASK, 1);
+            max98390UpdateBits(a, MAX98390_REG_GLOBAL_EN, MAX98390_GLOBAL_EN_MASK, 1);
+        } else {
+            max98390UpdateBits(a, MAX98390_REG_GLOBAL_EN, MAX98390_GLOBAL_EN_MASK, 0);
+            max98390UpdateBits(a, MAX98390_REG_AMP_EN,    MAX98390_AMP_EN_MASK, 0);
+        }
+    }
+}
+
+// Cheap digital mute for the sleep / clamshell window: DSM_VOL_CTRL = 0
+// (-80 dB) instead of a full power down, so DMA/DSP state is untouched.
+void RedrixSOFAudioDevice::max98390SetMute(bool mute) {
+    if (!i2cBase) return;
+    if (max98390MuteState == mute) return;
+    for (unsigned i = 0; i < REDRIX_NUM_AMPS; i++)
+        max98390Write(redrix_amps[i].i2cAddr, MAX98390_REG_DSM_VOL_CTRL, mute ? 0x00 : 0xA0);
+    max98390MuteState = mute;
+}
+
 
 // ==================== DSP Init (called from start and wake) ====================
 
@@ -997,137 +1215,141 @@ bool RedrixSOFAudioDevice::initDSP() {
                 if (spibCap) wr32(hda, spibCap + 0x04, 0);
                 streamReset(hda, sd);
 
-                // ==================== PIPELINE 1: SSP0 Headphone ====================
+                // ==================== ADL topology graph ====================
+                // (see PORT-PLAN.md / docs/GROUND-TRUTH.md §5 for the graph)
                 int ipcOk = 0, ipcFail = 0;
                 auto countIpc = [&](UInt32 r) { if (r == 0) ipcOk++; else ipcFail++; };
+                auto sendStruct = [&](const void *m, UInt32 sz) { countIpc(sendIpc(m, sz)); };
 
-                { struct { UInt32 size, cmd, comp_id, pipeline_id, sched_id, core,
-                           period, priority, period_mips, frames_per_sched,
-                           xrun_limit_usecs, time_domain; } __attribute__((packed)) m = {
-                      48, 0x30100000, PIPE1_SCHED_ID, PIPE1_ID, PIPE1_HOST_ID, 0,
-                      1000, 0, 5000, 0, 0, TIME_TIMER };
-                  countIpc(sendIpc(&m, sizeof(m))); }
-                { struct { UInt32 size, cmd, id, type, pipeline_id, core, ext,
-                           buf_size, caps, flags, reserved; } __attribute__((packed)) m = {
-                      44, 0x30200000, PIPE1_BUF0_ID, COMP_BUFFER, PIPE1_ID, 0, 0,
-                      19200, 0x71, 0, 0 };
-                  countIpc(sendIpc(&m, sizeof(m))); }
-                { UInt32 m[76/4] = {}; m[0]=76; m[1]=0x30010000; m[2]=PIPE1_HOST_ID;
-                  m[3]=COMP_HOST; m[4]=PIPE1_ID; m[7]=36; m[9]=2; m[10]=2;
-                  m[12]=FRAME_S16; m[16]=DIR_PLAYBACK;
-                  countIpc(sendIpc(m, 76)); }
-                { UInt32 m[80/4] = {}; m[0]=80; m[1]=0x30010000; m[2]=PIPE1_DAI_ID;
-                  m[3]=COMP_DAI; m[4]=PIPE1_ID; m[7]=36; m[10]=2; m[12]=FRAME_S24;
-                  m[16]=DIR_PLAYBACK; m[17]=0; m[18]=DAI_SSP;
-                  countIpc(sendIpc(m, 80)); }
-                { UInt8 m[112] = {};
-                  *(UInt32*)(m+0)=112; *(UInt32*)(m+4)=0x80010000;
-                  *(UInt32*)(m+8)=DAI_SSP; *(UInt32*)(m+12)=0;
-                  *(UInt32*)(m+16)=0x01004001;
-                  UInt8 *ssp=m+52; *(UInt32*)(ssp+0)=60;
-                  *(UInt32*)(ssp+8)=24000000; *(UInt32*)(ssp+12)=48000;
-                  *(UInt32*)(ssp+16)=2400000; *(UInt32*)(ssp+20)=2;
-                  *(UInt32*)(ssp+24)=3; *(UInt32*)(ssp+28)=3;
-                  *(UInt32*)(ssp+32)=24; *(UInt16*)(ssp+36)=25;
-                  *(UInt32*)(ssp+40)=1;
-                  countIpc(sendIpc(m, 112)); }
-                { struct { UInt32 s,c,src,dst; } __attribute__((packed)) conn[] = {
-                      {16, 0x30030000, PIPE1_HOST_ID, PIPE1_BUF0_ID},
-                      {16, 0x30030000, PIPE1_BUF0_ID, PIPE1_DAI_ID} };
-                  for (int c = 0; c < 2; c++) countIpc(sendIpc(&conn[c], 16)); }
-                { struct { UInt32 s,c,id; } __attribute__((packed)) m = {12, 0x30130000, PIPE1_SCHED_ID};
-                  countIpc(sendIpc(&m, 12)); }
+                struct PipeCfg { UInt32 pipe, sched, host, buf, dai; };
+                const struct PipeCfg pipeSpk  = { PIPE_SPK_ID,  PIPE_SPK_SCHED,
+                                                  PIPE_SPK_HOST, PIPE_SPK_BUF,  PIPE_SPK_DAI  };
+                const struct PipeCfg pipeHp   = { PIPE_HP_ID,   PIPE_HP_SCHED,
+                                                  PIPE_HP_HOST,  PIPE_HP_BUF,   PIPE_HP_DAI   };
+                const struct PipeCfg pipeDmic = { PIPE_DMIC_ID, PIPE_DMIC_SCHED,
+                                                  PIPE_DMIC_HOST, PIPE_DMIC_BUF, PIPE_DMIC_DAI };
 
-                // ==================== PIPELINE 7: SSP1 Speaker ====================
-                { struct { UInt32 size, cmd, comp_id, pipeline_id, sched_id, core,
-                           period, priority, period_mips, frames_per_sched,
-                           xrun_limit_usecs, time_domain; } __attribute__((packed)) m = {
-                      48, 0x30100000, PIPE7_SCHED_ID, PIPE7_ID, PIPE7_HOST_ID, 0,
-                      1000, 0, 5000, 0, 0, TIME_TIMER };
-                  countIpc(sendIpc(&m, sizeof(m))); }
-                { struct { UInt32 size, cmd, id, type, pipeline_id, core, ext,
-                           buf_size, caps, flags, reserved; } __attribute__((packed)) m = {
-                      44, 0x30200000, PIPE7_BUF0_ID, COMP_BUFFER, PIPE7_ID, 0, 0,
-                      19200, 0x71, 0, 0 };
-                  countIpc(sendIpc(&m, sizeof(m))); }
-                { UInt32 m[76/4] = {}; m[0]=76; m[1]=0x30010000; m[2]=PIPE7_HOST_ID;
-                  m[3]=COMP_HOST; m[4]=PIPE7_ID; m[7]=36; m[9]=2; m[10]=2;
-                  m[12]=FRAME_S16; m[16]=DIR_PLAYBACK;
-                  countIpc(sendIpc(m, 76)); }
-                { UInt32 m[80/4] = {}; m[0]=80; m[1]=0x30010000; m[2]=PIPE7_DAI_ID;
-                  m[3]=COMP_DAI; m[4]=PIPE7_ID; m[7]=36; m[10]=2; m[12]=FRAME_S24;
-                  m[16]=DIR_PLAYBACK; m[17]=1; m[18]=DAI_SSP;
-                  countIpc(sendIpc(m, 80)); }
-                { UInt8 m[112] = {};
-                  *(UInt32*)(m+0)=112; *(UInt32*)(m+4)=0x80010000;
-                  *(UInt32*)(m+8)=DAI_SSP; *(UInt32*)(m+12)=1;
-                  *(UInt16*)(m+16)=0x4001;
-                  UInt8 *s=m+52; *(UInt32*)(s+0)=60;
-                  *(UInt32*)(s+8)=24000000; *(UInt32*)(s+12)=48000;
-                  *(UInt32*)(s+16)=2304000; *(UInt32*)(s+20)=2;
-                  *(UInt32*)(s+24)=3; *(UInt32*)(s+28)=3;
-                  *(UInt32*)(s+32)=24; *(UInt16*)(s+36)=24;
-                  countIpc(sendIpc(m, 112)); }
-                { struct { UInt32 s,c,src,dst; } __attribute__((packed)) conn[] = {
-                      {16, 0x30030000, PIPE7_HOST_ID, PIPE7_BUF0_ID},
-                      {16, 0x30030000, PIPE7_BUF0_ID, PIPE7_DAI_ID} };
-                  for (int c = 0; c < 2; c++) countIpc(sendIpc(&conn[c], 16)); }
-                { struct { UInt32 s,c,id; } __attribute__((packed)) m = {12, 0x30130000, PIPE7_SCHED_ID};
-                  countIpc(sendIpc(&m, 12)); }
+                // HOST -> BUF -> DAI(SSP)
+                auto buildPlayback = [&](const struct PipeCfg &p, UInt32 daiIndex, UInt32 daiFmt) {
+                    struct sof_ipc_pipe_new pn;
+                    sof_pipe_new_init(&pn, p.sched, p.pipe, p.dai);
+                    sendStruct(&pn, (UInt32)sizeof(pn));
 
-                // ==================== PIPELINE 3: DMIC Capture ====================
-                { struct { UInt32 size, cmd, comp_id, pipeline_id, sched_id, core,
-                           period, priority, period_mips, frames_per_sched,
-                           xrun_limit_usecs, time_domain; } __attribute__((packed)) m = {
-                      48, 0x30100000, PIPE3_SCHED_ID, PIPE3_ID, PIPE3_HOST_ID, 0,
-                      1000, 0, 5000, 0, 0, TIME_TIMER };
-                  countIpc(sendIpc(&m, sizeof(m))); }
-                { struct { UInt32 size, cmd, id, type, pipeline_id, core, ext,
-                           buf_size, caps, flags, reserved; } __attribute__((packed)) m = {
-                      44, 0x30200000, PIPE3_BUF0_ID, COMP_BUFFER, PIPE3_ID, 0, 0,
-                      19200, 0x71, 0, 0 };
-                  countIpc(sendIpc(&m, sizeof(m))); }
-                { UInt32 m[76/4] = {}; m[0]=76; m[1]=0x30010000; m[2]=PIPE3_HOST_ID;
-                  m[3]=COMP_HOST; m[4]=PIPE3_ID; m[7]=36; m[9]=2; m[10]=2;
-                  m[12]=FRAME_S32; m[16]=DIR_CAPTURE;
-                  countIpc(sendIpc(m, 76)); }
-                { UInt32 m[80/4] = {}; m[0]=80; m[1]=0x30010000; m[2]=PIPE3_DAI_ID;
-                  m[3]=COMP_DAI; m[4]=PIPE3_ID; m[7]=36; m[10]=2;
-                  m[12]=FRAME_S32; m[16]=DIR_CAPTURE;
-                  m[17]=0; m[18]=DAI_DMIC;
-                  countIpc(sendIpc(m, 80)); }
-                // DAI_CONFIG for DMIC0 — match Linux kprobe [42] exactly
-                { UInt8 m[216] = {};
-                  *(UInt32*)(m+0)=216; *(UInt32*)(m+4)=0x80010000;
-                  *(UInt32*)(m+8)=DAI_DMIC; *(UInt32*)(m+12)=0;
-                  *(UInt16*)(m+16)=6; // SOF_DAI_FMT_PDM
-                  UInt8 *d=m+52;
-                  // Match Linux: hdr.size=0, pdmclk_min=2400000
-                  *(UInt32*)(d+0)=0;         // hdr.size (Linux=0, was 164)
-                  *(UInt32*)(d+4)=1;         // driver_ipc_version
-                  *(UInt32*)(d+8)=2400000;   // pdmclk_min (Linux=2400000, was 500000)
-                  *(UInt32*)(d+12)=4800000;  // pdmclk_max
-                  *(UInt32*)(d+16)=48000;    // fifo_fs
-                  *(UInt16*)(d+24)=32; *(UInt16*)(d+26)=32; // fifo_bits, fifo_bits_b
-                  *(UInt16*)(d+28)=40; *(UInt16*)(d+30)=60; // duty_min, duty_max
-                  *(UInt32*)(d+32)=2;        // num_pdm_active
-                  *(UInt32*)(d+44)=400;      // wake_up_time (Linux data[24]=0x190)
-                  // PDM0 at DMIC+72 (DAI_CONFIG offset 124)
-                  UInt8 *p0=m+124;
-                  *(UInt16*)(p0+0)=0; *(UInt16*)(p0+2)=1; *(UInt16*)(p0+4)=1; // id=0, mic_a=1, mic_b=1
-                  // PDM1 at DMIC+96 (DAI_CONFIG offset 148)
-                  UInt8 *p1=m+148;
-                  *(UInt16*)(p1+0)=1; *(UInt16*)(p1+2)=1; *(UInt16*)(p1+4)=1; // id=1, mic_a=1, mic_b=1
-                  countIpc(sendIpc(m, 216)); }
-                { struct { UInt32 s,c,src,dst; } __attribute__((packed)) conn[] = {
-                      {16, 0x30030000, PIPE3_DAI_ID, PIPE3_BUF0_ID},
-                      {16, 0x30030000, PIPE3_BUF0_ID, PIPE3_HOST_ID} };
-                  for (int c = 0; c < 2; c++) countIpc(sendIpc(&conn[c], 16)); }
-                { struct { UInt32 s,c,id; } __attribute__((packed)) m = {12, 0x30130000, PIPE3_SCHED_ID};
-                  countIpc(sendIpc(&m, 12)); }
+                    struct sof_ipc_buffer b;
+                    sof_buffer_new_init(&b, p.buf, p.pipe, PIPE_BUF_SIZE);
+                    sendStruct(&b, (UInt32)sizeof(b));
+
+                    struct sof_ipc_comp_host h;
+                    sof_comp_host_init(&h, p.host, p.pipe, SOF_IPC_STREAM_PLAYBACK,
+                                       SOF_IPC_FRAME_S16_LE);
+                    sendStruct(&h, (UInt32)sizeof(h));
+
+                    struct sof_ipc_comp_dai d;
+                    sof_comp_dai_init(&d, p.dai, p.pipe, SOF_IPC_STREAM_PLAYBACK,
+                                      SOF_DAI_INTEL_SSP, daiIndex, daiFmt);
+                    sendStruct(&d, (UInt32)sizeof(d));
+
+                    struct sof_ipc_pipe_comp_connect c;
+                    sof_comp_connect_init(&c, p.host, p.buf);
+                    sendStruct(&c, (UInt32)sizeof(c));
+                    sof_comp_connect_init(&c, p.buf, p.dai);
+                    sendStruct(&c, (UInt32)sizeof(c));
+
+                    struct sof_ipc_pipe_ready r;
+                    sof_pipe_ready_init(&r, p.sched);
+                    sendStruct(&r, (UInt32)sizeof(r));
+                };
+
+                // DAI(DMIC) -> BUF -> HOST
+                auto buildDmicCapture = [&](const struct PipeCfg &p) {
+                    struct sof_ipc_pipe_new pn;
+                    sof_pipe_new_init(&pn, p.sched, p.pipe, p.dai);
+                    sendStruct(&pn, (UInt32)sizeof(pn));
+
+                    struct sof_ipc_buffer b;
+                    sof_buffer_new_init(&b, p.buf, p.pipe, PIPE_BUF_SIZE);
+                    sendStruct(&b, (UInt32)sizeof(b));
+
+                    struct sof_ipc_comp_dai d;
+                    sof_comp_dai_init(&d, p.dai, p.pipe, SOF_IPC_STREAM_CAPTURE,
+                                      SOF_DAI_INTEL_DMIC, 0, SOF_IPC_FRAME_S32_LE);
+                    sendStruct(&d, (UInt32)sizeof(d));
+
+                    struct sof_ipc_comp_host h;
+                    sof_comp_host_init(&h, p.host, p.pipe, SOF_IPC_STREAM_CAPTURE,
+                                       SOF_IPC_FRAME_S32_LE);
+                    sendStruct(&h, (UInt32)sizeof(h));
+
+                    struct sof_ipc_pipe_comp_connect c;
+                    sof_comp_connect_init(&c, p.dai, p.buf);
+                    sendStruct(&c, (UInt32)sizeof(c));
+                    sof_comp_connect_init(&c, p.buf, p.host);
+                    sendStruct(&c, (UInt32)sizeof(c));
+
+                    struct sof_ipc_pipe_ready r;
+                    sof_pipe_ready_init(&r, p.sched);
+                    sendStruct(&r, (UInt32)sizeof(r));
+                };
+
+                buildPlayback(pipeSpk, 1 /*SSP1*/, SOF_IPC_FRAME_S32_LE);   // 4x MAX98390
+                buildPlayback(pipeHp,  0 /*SSP0*/, SOF_IPC_FRAME_S24_4LE);  // RT5682S
+                buildDmicCapture(pipeDmic);                                  // DMIC
+
+                // ==================== DAI_CONFIG (236 bytes) ====================
+                // SSP0 -> RT5682S : I2S, 24 bit, 2 slots, mclk 19.2M, bclk 2.4M
+                { struct sof_ipc_dai_config dc;
+                  sof_dai_config_ssp_init(&dc, 0, SOF_DAI_FMT_I2S | SOF_DAI_FMT_CBC_CFC);
+                  dc.u.ssp.mclk_rate = SSP0_MCLK_RATE;
+                  dc.u.ssp.fsync_rate = 48000;
+                  dc.u.ssp.bclk_rate = SSP0_BCLK_RATE;
+                  dc.u.ssp.tdm_slots = SSP0_TDM_SLOTS;
+                  dc.u.ssp.rx_slots = 3;
+                  dc.u.ssp.tx_slots = 3;
+                  dc.u.ssp.sample_valid_bits = SSP0_VALID_BITS;
+                  dc.u.ssp.tdm_slot_width = SSP0_SLOT_WIDTH;
+                  dc.u.ssp.mclk_direction = 1;
+                  dc.u.ssp.clks_control = SSP0_CLKS_CTRL;
+                  countIpc(sendIpc(&dc, (UInt32)sizeof(dc))); }
+
+                // SSP1 -> 4x MAX98390 : DSP_B, 32 bit, 4-slot TDM, mclk 19.2M, bclk 6.144M
+                { struct sof_ipc_dai_config dc;
+                  sof_dai_config_ssp_init(&dc, 1, SOF_DAI_FMT_DSP_B | SOF_DAI_FMT_CBC_CFC);
+                  dc.u.ssp.mclk_rate = SSP1_MCLK_RATE;
+                  dc.u.ssp.fsync_rate = 48000;
+                  dc.u.ssp.bclk_rate = SSP1_BCLK_RATE;
+                  dc.u.ssp.tdm_slots = SSP1_TDM_SLOTS;
+                  dc.u.ssp.rx_slots = 15;      // all 4 slots (sense return)
+                  dc.u.ssp.tx_slots = 3;       // slots 0+1 carry the stereo pair
+                  dc.u.ssp.sample_valid_bits = SSP1_VALID_BITS;
+                  dc.u.ssp.tdm_slot_width = SSP1_SLOT_WIDTH;
+                  dc.u.ssp.mclk_direction = 1;
+                  dc.u.ssp.clks_control = SSP1_CLKS_CTRL;
+                  countIpc(sendIpc(&dc, (UInt32)sizeof(dc))); }
+
+                // DMIC (2 PDM controllers -> 4 channels)
+                { struct sof_ipc_dai_config dc;
+                  sof_dai_config_dmic_init(&dc);
+                  dc.u.dmic.driver_ipc_version = 1;
+                  dc.u.dmic.pdmclk_min = 2400000;
+                  dc.u.dmic.pdmclk_max = 4800000;
+                  dc.u.dmic.fifo_fs = 48000;
+                  dc.u.dmic.fifo_bits = 32;
+                  dc.u.dmic.fifo_bits_b = 32;
+                  dc.u.dmic.duty_min = 40;
+                  dc.u.dmic.duty_max = 60;
+                  dc.u.dmic.num_pdm_active = 2;
+                  dc.u.dmic.wake_up_time = 400;
+                  dc.u.dmic.pdm[0].id = 0;
+                  dc.u.dmic.pdm[0].enable_mic_a = 1;
+                  dc.u.dmic.pdm[0].enable_mic_b = 1;
+                  dc.u.dmic.pdm[1].id = 1;
+                  dc.u.dmic.pdm[1].enable_mic_a = 1;
+                  dc.u.dmic.pdm[1].enable_mic_b = 1;
+                  countIpc(sendIpc(&dc, (UInt32)sizeof(dc))); }
 
                 { char r[32]; snprintf(r, sizeof(r), "%d OK, %d FAIL", ipcOk, ipcFail);
                   setProperty("Topology", r); }
+
 
                 // PM_CTX_RESTORE — Linux sends this between PIPE_COMPLETE and PCM_PARAMS
                 // Clears pm_prepare_D3 flag in firmware (required for IPC processing)
@@ -1144,7 +1366,7 @@ bool RedrixSOFAudioDevice::initDSP() {
                 this->capIdx = 0; this->capTag = 1;
                 this->capSd = SD_BASE;
                 this->outboxOff = outboxOff;
-                hwReady = true; isPlaying = false; isCapturing = false; activePlaybackHost = PIPE1_HOST_ID;
+                hwReady = true; isPlaying = false; isCapturing = false; activePlaybackHost = PIPE_SPK_HOST;
 
                 // Allocate DMA buffers (same as before)
                 if (!sharedDmaBuf) {
@@ -1203,26 +1425,13 @@ bool RedrixSOFAudioDevice::initDSP() {
                     }
                 }
 
-                // GPIO for MAX98357A
-                { IOMemoryDescriptor *gpioComm = IOMemoryDescriptor::withPhysicalAddress(
-                      0xFD6D0000, 0x10000, kIODirectionInOut);
-                  if (gpioComm) {
-                      IOMemoryMap *gpioMap = gpioComm->map();
-                      if (gpioMap) {
-                          volatile UInt8 *commBase = (volatile UInt8 *)gpioMap->getVirtualAddress();
-                          UInt32 padbar = rd32(commBase, 0x0C);
-                          if (padbar == 0 || padbar > 0x2000) padbar = 0x600;
-                          volatile UInt32 *padCfg = (volatile UInt32 *)(commBase + padbar + 52 * 16);
-                          padCfg[0] = 0x44000201;
-                          IODelay(5000);
-                          gpioMap->release();
-                      }
-                      gpioComm->release();
-                  }
-                }
-
-                // Initialize RT5682 AFTER all pipelines (SSP0 DAI_CONFIG enables MCLK)
-                initRT5682();
+                // Initialize the codecs AFTER all pipelines: the SSP0/SSP1
+                // DAI_CONFIG messages above are what make the DSP drive MCLK.
+                // (the C1030 needed a GPIO pad hack for the passive MAX98357A; the
+                //  MAX98390 amps on Redrix are configured over I2C instead.)
+                initRT5682S();
+                rt5682sHeadphonePower(false);     // start with the HP amp muted/off
+                initMax98390();
 
                 // PCM_PARAMS will be sent in startPlayback() — NOT here.
                 // Sending it twice causes firmware to reject the second one.
@@ -1270,8 +1479,11 @@ done:
 // clamshell. Acceptable — no deadlocks, no FAILED state, and on actual
 // system sleep shutdownDSPGated() does a proper graceful teardown.
 void RedrixSOFAudioDevice::fastMute() {
-    if (i2cBase && isPlaying && activePlaybackHost == PIPE1_HOST_ID) {
-        i2cWrite16(0x0002, 0x8080);   // HP_CTRL_1: mute L+R
+    if (i2cBase && isPlaying) {
+        if (activePlaybackHost == PIPE_HP_HOST)
+            rt5682sMute(true);            // HP_CTRL_1 = 0x8080
+        else if (activePlaybackHost == PIPE_SPK_HOST)
+            max98390SetMute(true);        // DSM_VOL_CTRL = 0 (-80 dB)
     }
     if (sharedDmaBuf) {
         bzero(sharedDmaBuf->getBytesNoCopy(), kRedrixSOF_BufferSize);
@@ -1295,12 +1507,14 @@ void RedrixSOFAudioDevice::handleClamshellChangeGated(bool closed) {
         uint8_t *f = (uint8_t *)flagsBuf->getBytesNoCopy();
         f[kRedrixSOF_FlagOff_ClamshellMuted] = closed ? 1 : 0;
     }
-    // RT5682 HP pop-click suppression: mute/unmute codec analog path in
-    // addition to the digital silence. MAX98357A (speaker amp) has no
-    // I2C mute — it relies on the DMA-source digital silence above plus
-    // its own datasheet-documented idle auto-mute on a DC-0 input signal.
-    if (isPlaying && i2cBase && activePlaybackHost == PIPE1_HOST_ID) {
-        i2cWrite16(0x0002, closed ? 0x8080 : 0x0000);   // HP_CTRL_1
+    // Pop-click suppression on top of the digital silence above:
+    //  - headphone: RT5682S HP_CTRL_1 L/R mute bits
+    //  - speaker  : MAX98390 DSM_VOL_CTRL soft mute
+    if (isPlaying && i2cBase) {
+        if (activePlaybackHost == PIPE_HP_HOST)
+            rt5682sMute(closed);
+        else if (activePlaybackHost == PIPE_SPK_HOST)
+            max98390SetMute(closed);
     }
 }
 
@@ -1458,8 +1672,8 @@ void RedrixSOFAudioDevice::stop(IOService *provider) {
 void RedrixSOFAudioDevice::jackPoll(IOTimerEventSource *sender) {
     if (!hwReady || !i2cBase) goto reschedule;
     {
-        UInt16 ajd1 = i2cRead16(0x00F0);
-        bool hpIn = (ajd1 & 0x0010) == 0;
+        UInt16 ajd1 = i2cRead16(RT5682S_REG_AJD1_CTRL);
+        bool hpIn = (ajd1 & 0x0010) == 0;   // RT5682S JDH_RS_MASK: 0 = jack inserted
 
         if (isPlaying && hpIn != lastJackState) {
             // jackPoll runs on the workloop, same as commandGate — so PM and
@@ -1483,12 +1697,11 @@ void RedrixSOFAudioDevice::jackPoll(IOTimerEventSource *sender) {
             };
             sendIpc(0x60050000); // TRIG_STOP
             sendIpc(0x60030000); // PCM_FREE
-            if (i2cBase && activePlaybackHost == PIPE1_HOST_ID) {
-                i2cWrite16(0x0083, 0x0000);
-                i2cWrite16(0x013a, 0x2000);
-                i2cWrite16(0x0003, 0x0000);
-                i2cWrite16(0x0002, 0x8080);
-                i2cWrite16(0x0061, 0x0000);
+            // Power the previously active output down before switching:
+            // headphone -> RT5682S HP amp off, speaker -> MAX98390 disable.
+            if (i2cBase) {
+                if (activePlaybackHost == PIPE_HP_HOST)      rt5682sHeadphonePower(false);
+                else if (activePlaybackHost == PIPE_SPK_HOST) max98390Enable(false);
             }
             bzero(sharedDmaBuf->getBytesNoCopy(), kRedrixSOF_BufferSize);
 
@@ -1578,15 +1791,15 @@ IOReturn RedrixSOFAudioDevice::startPlaybackGated() {
     // Step 2i: Enable stream interrupts
     wr8(hdaBase, sd, rd8(hdaBase, sd) | SD_CTL_IOCE | 0x08 | 0x10);
 
-    // Step 3: Detect headphone jack and select output pipeline
-    // RT5682 AJD1_CTRL (0x00F0) bit 4: 0=plugged, 1=unplugged
+    // Step 3: Detect headphone jack and select the output pipeline
+    // RT5682S AJD1_CTRL (0x00F0) bit 4 (JDH_RS_MASK): 0 = plugged, 1 = unplugged
     bool useHeadphone = false;
     if (i2cBase) {
-        UInt16 ajd1 = i2cRead16(0x00F0);
+        UInt16 ajd1 = i2cRead16(RT5682S_REG_AJD1_CTRL);
         useHeadphone = (ajd1 & 0x0010) == 0;  // bit 4 LOW = jack inserted
         setProperty("Output", useHeadphone ? "Headphone" : "Speaker");
     }
-    UInt32 activeHost = useHeadphone ? PIPE1_HOST_ID : PIPE7_HOST_ID;
+    UInt32 activeHost = useHeadphone ? PIPE_HP_HOST : PIPE_SPK_HOST;
 
     // Step 4: PCM_PARAMS IPC
     { struct sof_ipc_pcm_params pcm = {};
@@ -1646,27 +1859,20 @@ IOReturn RedrixSOFAudioDevice::startPlaybackGated() {
       wr32(dspBase, IPC_HIPCCTL, rd32(dspBase, IPC_HIPCCTL) | 0x02);
     }
 
-    // Step 8: RT5682 PLL + HP power (only needed for headphone output)
-    if (i2cBase && useHeadphone) {
-        IOSleep(50);
-        i2cWrite16(0x0081, 0x1481); i2cWrite16(0x0082, 0xC002);
-        i2cWrite16(0x0083, 0x3100); // PLL_TRACK_1 (Linux sets this during playback)
-        i2cWrite16(0x0080, 0x2000); IOSleep(15);
-        i2cWrite16(0x013a, 0x3000); // BCLK control (Linux: 0x2000→0x3000 during playback)
-        i2cWrite16(0x006B, 0x8001); i2cWrite16(0x0066, 0x0030);
-        i2cWrite16(0x0065, 0x0240); i2cWrite16(0x0063, 0xF2AF); IOSleep(15);
-        i2cWrite16(0x0061, 0x8D01); i2cWrite16(0x0062, 0x0400);
-        i2cWrite16(0x0064, 0x0008); i2cWrite16(0x002A, 0xA0A0);
-        i2cWrite16(0x002B, 0x0311); i2cWrite16(0x0029, 0x8080);
-        i2cWrite16(0x0091, 0x0E26); i2cWrite16(0x0003, 0x0000);
-        i2cWrite16(0x01DB, 0x0017); i2cWrite16(0x008E, 0x0069);
-        i2cWrite16(0x0100, 0xA0A0); i2cWrite16(0x0003, 0x6000);
-        i2cWrite16(0x0002, 0x0000); IOSleep(5);
-        i2cWrite16(0x0125, 0x0420);
-        // Check if MCLK is present (SSP0 active?)
-        UInt16 clkDet = i2cRead16(0x006B);
-        { char d[32]; snprintf(d, sizeof(d), "CLK=0x%04x", clkDet);
-          setProperty("HP-CLK", d); }
+    // Step 8: power up the selected output stage
+    //   headphone : RT5682S PLLB (19.2M -> 24.576M), SYSCLK=PLL2, DAC1, HP amp
+    //   speaker   : MAX98390 GLOBAL_EN / AMP_EN
+    if (i2cBase) {
+        if (useHeadphone) {
+            rt5682sHeadphonePower(true);
+            rt5682sMute(false);
+            UInt16 clkDet = i2cRead16(RT5682S_REG_CLK_DET);
+            { char d[32]; snprintf(d, sizeof(d), "CLK=0x%04x", clkDet);
+              setProperty("HP-CLK", d); }
+        } else {
+            max98390SetMute(false);
+            max98390Enable(true);
+        }
     }
 
 
@@ -1700,14 +1906,14 @@ IOReturn RedrixSOFAudioDevice::stopPlaybackGated() {
     sendSimpleIpc(0x60030000); // PCM_FREE
     // NOTE: only send ONCE — double PCM_FREE crashes firmware (no guard like Linux ipc3-pcm.c:28)
 
-    // Clear shared buffer
-    // Restore RT5682 HP registers to idle state if headphone was active
-    if (i2cBase && activePlaybackHost == PIPE1_HOST_ID) {
-        i2cWrite16(0x0083, 0x0000); // PLL_TRACK_1: disable
-        i2cWrite16(0x013a, 0x2000); // BCLK control: restore default
-        i2cWrite16(0x0003, 0x0000); // HP_CTRL_2: clear DAC routing
-        i2cWrite16(0x0002, 0x8080); // HP_CTRL_1: mute L+R
-        i2cWrite16(0x0061, 0x0000); // PWR_DIG_1: power down
+    // Power the active output stage down again
+    if (i2cBase) {
+        if (activePlaybackHost == PIPE_HP_HOST) {
+            rt5682sHeadphonePower(false);
+        } else if (activePlaybackHost == PIPE_SPK_HOST) {
+            max98390SetMute(false);       // restore the digital volume for next start
+            max98390Enable(false);
+        }
     }
 
     bzero(sharedDmaBuf->getBytesNoCopy(), kRedrixSOF_BufferSize);
@@ -1757,7 +1963,7 @@ IOReturn RedrixSOFAudioDevice::startCaptureGated() {
     { struct sof_ipc_pcm_params pcm = {};
       pcm.hdr_size = sizeof(pcm);
       pcm.hdr_cmd  = 0x60010000;
-      pcm.comp_id  = PIPE3_HOST_ID;
+      pcm.comp_id  = PIPE_DMIC_HOST;
       pcm.params_size = 84;
       pcm.buffer.hdr_size = 0;
       pcm.buffer.phy_addr = (UInt32)(capDmaBuf->getPhysicalAddress() & 0xFFFFFFFF);
@@ -1795,7 +2001,7 @@ IOReturn RedrixSOFAudioDevice::startCaptureGated() {
     wr32(dspBase, IPC_HIPCIDA, rd32(dspBase, IPC_HIPCIDA) | IPC_DONE);
     wr32(dspBase, IPC_HIPCCTL, rd32(dspBase, IPC_HIPCCTL) | 0x02);
     IODelay(100);
-    { struct { UInt32 s,c,id; } __attribute__((packed)) m = {12, 0x60040000, PIPE3_HOST_ID};
+    { struct { UInt32 s,c,id; } __attribute__((packed)) m = {12, 0x60040000, PIPE_DMIC_HOST};
       volatile UInt8 *ob = dspBase + outboxOff;
       for (UInt32 i = 0; i < 12; i += 4) wr32(ob, i, *(UInt32*)((UInt8*)&m + i));
       wr32(dspBase, IPC_HIPCIDR, IPC_BUSY);
@@ -1821,7 +2027,7 @@ IOReturn RedrixSOFAudioDevice::stopCaptureGated() {
         wr32(dspBase, IPC_HIPCIDA, rd32(dspBase, IPC_HIPCIDA) | IPC_DONE);
         wr32(dspBase, IPC_HIPCCTL, rd32(dspBase, IPC_HIPCCTL) | 0x02);
         IODelay(100);
-        struct { UInt32 s,c,id; } __attribute__((packed)) m = {12, cmd, PIPE3_HOST_ID};
+        struct { UInt32 s,c,id; } __attribute__((packed)) m = {12, cmd, PIPE_DMIC_HOST};
         volatile UInt8 *ob = dspBase + outboxOff;
         for (UInt32 i = 0; i < 12; i += 4) wr32(ob, i, *(UInt32*)((UInt8*)&m + i));
         wr32(dspBase, IPC_HIPCIDR, IPC_BUSY);
