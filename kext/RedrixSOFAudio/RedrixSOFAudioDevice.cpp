@@ -109,6 +109,11 @@ extern "C" const unsigned long long sof_fw_size;
 #define ADSPCS_CSTALL(cm)   ((cm) << 8)
 #define ADSPCS_SPA(cm)      ((cm) << 16)
 #define ADSPCS_CPA(cm)      ((cm) << 24)
+// ADL/TGL: only DSP core 0 is host-managed (Linux tgl_chip_info: cores_num=4,
+// init_core_mask=BIT(0), host_managed_cores_mask=BIT(0)).  CNL/CML had
+// host_managed_cores_mask=0xF — powering/polling all four cores here leaves
+// CPA=0x1 (cores 1-3 never come up) and the poll for 0xF times out.
+#define ADSP_HOST_CORES     0x1
 
 // CNL IPC registers (BAR4)
 #define IPC_HIPCTDR         0xC0
@@ -1019,11 +1024,13 @@ bool RedrixSOFAudioDevice::initDSP() {
         }
         stage("dsp: fw payload ok");
 
-        // DSP reset + power up
-        wr32(dsp, DSP_ADSPCS, rd32(dsp, DSP_ADSPCS) | ADSPCS_CRST(0xF) | ADSPCS_CSTALL(0xF));
+        // DSP reset + power up (host-managed cores only — core 0 on ADL, see
+        // ADSP_HOST_CORES; Linux hda_dsp_core_power_up masks with
+        // chip->host_managed_cores_mask)
+        wr32(dsp, DSP_ADSPCS, rd32(dsp, DSP_ADSPCS) | ADSPCS_CRST(ADSP_HOST_CORES) | ADSPCS_CSTALL(ADSP_HOST_CORES));
         IODelay(1000);
-        wr32(dsp, DSP_ADSPCS, rd32(dsp, DSP_ADSPCS) | ADSPCS_SPA(0xF));
-        if (!poll32(dsp, DSP_ADSPCS, ADSPCS_CPA(0xF), ADSPCS_CPA(0xF), 50000)) {
+        wr32(dsp, DSP_ADSPCS, rd32(dsp, DSP_ADSPCS) | ADSPCS_SPA(ADSP_HOST_CORES));
+        if (!poll32(dsp, DSP_ADSPCS, ADSPCS_CPA(ADSP_HOST_CORES), ADSPCS_CPA(ADSP_HOST_CORES), 50000)) {
             setProperty("Status", "FAILED: core power");
             { char b[80]; snprintf(b, sizeof(b), "dsp: FAILED core power adspcs=0x%x",
                   rd32(dsp, DSP_ADSPCS)); stage(b); }
@@ -1125,10 +1132,11 @@ bool RedrixSOFAudioDevice::initDSP() {
         stage("dsp: rom ipc ok");
         wr32(dsp, IPC_HIPCIDA, rd32(dsp, IPC_HIPCIDA) | IPC_DONE);
 
-        // Power down cores 1-3, enable IPC interrupts
-        { UInt32 a = rd32(dsp, DSP_ADSPCS);
-          a |= ADSPCS_CRST(0xE) | ADSPCS_CSTALL(0xE); a &= ~ADSPCS_SPA(0xE);
-          wr32(dsp, DSP_ADSPCS, a); }
+        // Linux cl_dsp_init step 5 powers down (host_managed & ~init_core_mask)
+        // = 0 on ADL/TGL (both are BIT(0)) -> nothing to do; cores 1-3 are not
+        // host-managed and were never touched above.
+
+        // Enable IPC interrupts
         wr32(dsp, IPC_HIPCCTL, 0x03);
         wr32(dsp, DSP_ADSPIC, rd32(dsp, DSP_ADSPIC) | 0x01);
 
@@ -1568,13 +1576,14 @@ void RedrixSOFAudioDevice::shutdownDSPGated() {
     wr32(dspBase, IPC_HIPCCTL, 0);
     wr32(dspBase, DSP_ADSPIC, 0);
 
-    // Power down DSP cores: stall + reset + remove power
+    // Power down DSP cores: stall + reset + remove power (host-managed cores
+    // only — core 0 on ADL, see ADSP_HOST_CORES)
     { UInt32 a = rd32(dspBase, DSP_ADSPCS);
-      a |= ADSPCS_CRST(0xF) | ADSPCS_CSTALL(0xF);
-      a &= ~ADSPCS_SPA(0xF);
+      a |= ADSPCS_CRST(ADSP_HOST_CORES) | ADSPCS_CSTALL(ADSP_HOST_CORES);
+      a &= ~ADSPCS_SPA(ADSP_HOST_CORES);
       wr32(dspBase, DSP_ADSPCS, a);
     }
-    poll32(dspBase, DSP_ADSPCS, ADSPCS_CPA(0xF), 0, 50000);
+    poll32(dspBase, DSP_ADSPCS, ADSPCS_CPA(ADSP_HOST_CORES), 0, 50000);
 
     // Disable PPCTL
     if (ppCap) wr32(hdaBase, ppCap + PP_PPCTL, 0);
