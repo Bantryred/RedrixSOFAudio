@@ -142,6 +142,13 @@ private:
 
     // Hardware init (called from start() and setPowerState on wake)
     bool initDSP();
+    // Milestone marker for bring-up: written to the provider (IOPCIDevice, which
+    // survives when start() fails and our instance is torn down) + IOLog.
+    // stage() appends to a rolling trace ("Redrix-Trace") and keeps the latest
+    // milestone in "Redrix-Stage".
+    void stage(const char *msg);
+    void stagef(const char *fmt, ...);
+    char stageTrace[768];
     // Full DSP/HDA teardown. Polls DSP_ADSPCS (50 ms) and HDA GCTL
     // reset (100 ms) — safe when caller knows hardware is live. Used by
     // startPlayback/startCapture error-recovery paths.

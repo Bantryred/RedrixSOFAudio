@@ -35,6 +35,11 @@ echo "=== RedrixSOFAudio installer ==="
 mkdir -p /Library/Audio/Plug-Ins/HAL
 rm -rf /Library/Audio/Plug-Ins/HAL/RedrixSOFAudioPlugin.driver
 cp -R "$PLUGIN" /Library/Audio/Plug-Ins/HAL/
+# The source tree may live on exFAT/the network, where everything looks like
+# 0700. coreaudiod runs as _coreaudiod, so the copy must be world-readable or
+# it silently fails to load.
+chown -R root:wheel /Library/Audio/Plug-Ins/HAL/RedrixSOFAudioPlugin.driver
+chmod -R a+rX /Library/Audio/Plug-Ins/HAL/RedrixSOFAudioPlugin.driver
 echo "[OK] plugin -> /Library/Audio/Plug-Ins/HAL/"
 
 # --- Kext: find EFI/OC/Kexts on the boot disk's EFI partition(s) ---

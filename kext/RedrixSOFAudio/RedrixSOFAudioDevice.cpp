@@ -4,6 +4,7 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODMACommand.h>
 #include <libkern/libkern.h>
+#include <stdarg.h>
 
 #include "SofIpc.hpp"        // SOF IPC3 wire structs (ADL / ABI 3.22)
 #include "RedrixCodecs.hpp"  // RT5682S + MAX98390 register maps / tables
@@ -300,6 +301,7 @@ bool RedrixSOFAudioDevice::init(OSDictionary *d) {
     flagsBuf = nullptr;
     i2cPciDevice = nullptr; i2cBarMap = nullptr; i2cBase = nullptr; i2cTarget = 0;
     max98390MuteState = false;
+    stageTrace[0] = 0;
     return true;
 }
 
@@ -313,6 +315,7 @@ IOService *RedrixSOFAudioDevice::probe(IOService *provider, SInt32 *score) {
     if (!pci) return nullptr;
     if (pci->configRead16(kIOPCIConfigVendorID) != REDRIX_PCI_VID ||
         pci->configRead16(kIOPCIConfigDeviceID) != REDRIX_PCI_DID) return nullptr;
+    provider->setProperty("Redrix-Probe", "matched");
     return this;
 }
 
@@ -321,11 +324,14 @@ bool RedrixSOFAudioDevice::start(IOService *provider) {
     pciDevice = OSDynamicCast(IOPCIDevice, provider);
     if (!pciDevice) return false;
     pciDevice->retain();
+    stage("start: provider ok");
 
     if (!pciDevice->open(this)) {
         setProperty("Status", "FAILED: PCI open");
+        stage("start: FAILED pci open");
         goto fail;
     }
+    stage("start: pci open ok");
 
     pciDevice->setIOEnable(true);
     pciDevice->setBusMasterEnable(true);
@@ -360,15 +366,19 @@ bool RedrixSOFAudioDevice::start(IOService *provider) {
     dspBarMap = pciDevice->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress4);
     if (!hdaBarMap || !dspBarMap) {
         setProperty("Status", "FAILED: BAR map");
+        stage("start: FAILED bar map");
         goto fail;
     }
     hdaBase = (volatile UInt8 *)hdaBarMap->getVirtualAddress();
     dspBase = (volatile UInt8 *)dspBarMap->getVirtualAddress();
+    stage("start: bars mapped");
 
     if (!initDSP()) {
         setProperty("Status", "FAILED: DSP init");
+        stage("start: FAILED initDSP");
         goto fail;
     }
+    stage("start: initDSP ok");
 
     // Create the commandGate BEFORE registering for PM / installing event
     // sources. All hw-touching paths (setPowerState, UserClient methods,
@@ -415,7 +425,9 @@ bool RedrixSOFAudioDevice::start(IOService *provider) {
         bzero(flagsBuf->getBytesNoCopy(), PAGE_SIZE);
     }
 
+    stage("start: registering service");
     registerService();
+    stage("start: exit ok");
     return true;
 
 fail:
@@ -888,12 +900,39 @@ void RedrixSOFAudioDevice::max98390SetMute(bool mute) {
 }
 
 
+// ==================== Bring-up milestone markers ====================
+// The service instance is destroyed when start() returns false, taking its
+// properties with it. Milestones are therefore also stored on the provider
+// (IOPCIDevice) so `ioreg -l -n HDAS@1F,3` shows how far initDSP() got.
+void RedrixSOFAudioDevice::stage(const char *msg) {
+    if (!pciDevice) return;
+    pciDevice->setProperty("Redrix-Stage", msg);
+    // Rolling history so a failure at the end does not hide the earlier steps.
+    size_t len = strlen(stageTrace);
+    if (len + 2 < sizeof(stageTrace)) {
+        snprintf(stageTrace + len, sizeof(stageTrace) - len, "%s%s",
+                 len ? " | " : "", msg);
+        pciDevice->setProperty("Redrix-Trace", stageTrace);
+    }
+    IOLog("RedrixSOF: %s\n", msg);
+}
+
+void RedrixSOFAudioDevice::stagef(const char *fmt, ...) {
+    char buf[192];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    stage(buf);
+}
+
 // ==================== DSP Init (called from start and wake) ====================
 
 bool RedrixSOFAudioDevice::initDSP() {
     volatile UInt8 *hda = hdaBase;
     volatile UInt8 *dsp = dspBase;
     if (!hda || !dsp) return false;
+    stage("dsp: enter");
 
     {
         UInt64 dspLen = dspBarMap->getLength();
@@ -916,6 +955,7 @@ bool RedrixSOFAudioDevice::initDSP() {
         // EM2: set bit 14 to match Linux
         wr32(hda, HDA_VS_EM2, rd32(hda, HDA_VS_EM2) | 0x4000);
         IODelay(100);
+        stagef("dsp: em2 done");
 
         // ==================== HDA CONTROLLER INIT (match Linux hda_dsp_ctrl_init_chip) =========
         // Disable misc clock gating during init (PCI CGCTL bit 6)
@@ -938,6 +978,7 @@ bool RedrixSOFAudioDevice::initDSP() {
         // Exit reset
         wr32(hda, HDA_GCTL, rd32(hda, HDA_GCTL) | 1U);
         for (int t = 0; t < 100; t++) { if (rd32(hda, HDA_GCTL) & 1) break; IODelay(1000); }
+        stagef("dsp: gctl=0x%x gcap=0x%04x", rd32(hda, HDA_GCTL), rd16(hda, HDA_GCAP));
         IODelay(1500);
         wr32(hda, HDA_GCTL, rd32(hda, HDA_GCTL) | (1U << 8)); // Accept Unsol
 
@@ -962,6 +1003,7 @@ bool RedrixSOFAudioDevice::initDSP() {
         // Re-enable misc clock gating (PCI CGCTL bit 6)
         { UInt8 cgctl = pciDevice->configRead8(0x48);
           pciDevice->configWrite8(0x48, cgctl | (1U << 6)); }
+        stage("dsp: hda reset ok");
 
         // ==================== FIRMWARE LOADING ====================
 
@@ -972,8 +1014,10 @@ bool RedrixSOFAudioDevice::initDSP() {
 
         if (payloadOffset >= fwSize || payloadSize == 0) {
             setProperty("Status", "FAILED: bad FW payload");
+            stage("dsp: FAILED bad fw payload");
             goto done;
         }
+        stage("dsp: fw payload ok");
 
         // DSP reset + power up
         wr32(dsp, DSP_ADSPCS, rd32(dsp, DSP_ADSPCS) | ADSPCS_CRST(0xF) | ADSPCS_CSTALL(0xF));
@@ -981,8 +1025,11 @@ bool RedrixSOFAudioDevice::initDSP() {
         wr32(dsp, DSP_ADSPCS, rd32(dsp, DSP_ADSPCS) | ADSPCS_SPA(0xF));
         if (!poll32(dsp, DSP_ADSPCS, ADSPCS_CPA(0xF), ADSPCS_CPA(0xF), 50000)) {
             setProperty("Status", "FAILED: core power");
+            { char b[80]; snprintf(b, sizeof(b), "dsp: FAILED core power adspcs=0x%x",
+                  rd32(dsp, DSP_ADSPCS)); stage(b); }
             goto done;
         }
+        stagef("dsp: core power ok adspcs=0x%x", rd32(dsp, DSP_ADSPCS));
 
         // Allocate FW DMA buffers
         fwBuf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
@@ -1016,6 +1063,7 @@ bool RedrixSOFAudioDevice::initDSP() {
             }
         }
         IOPhysicalAddress bdlPhys = bdlBuf->getPhysicalAddress();
+        stage("dsp: fw dma ready");
 
         // Find PP, SPIB, and ML capabilities
         UInt32 mlCap = 0;
@@ -1028,6 +1076,8 @@ bool RedrixSOFAudioDevice::initDSP() {
                 if (capId == HDA_CAP_SPIB_ID && !spibCap) spibCap = o;
             }
         }
+
+        stage("dsp: caps scanned");
 
         // PPCTL: PIE + GPROCEN + decouple (speaker + headphone + capture)
         if (ppCap)
@@ -1066,9 +1116,13 @@ bool RedrixSOFAudioDevice::initDSP() {
             a &= ~ADSPCS_CSTALL(1); wr32(dsp, DSP_ADSPCS, a);
         }
 
+        stage("dsp: rom ipc sent");
         if (!poll32(dsp, IPC_HIPCIDA, IPC_DONE, IPC_DONE, 500000)) {
+            { char b[96]; snprintf(b, sizeof(b), "dsp: FAILED rom ipc timeout rom=0x%x ida=0x%x",
+                  rd32(dsp, ROM_STATUS), rd32(dsp, IPC_HIPCIDA)); stage(b); }
             setProperty("Status", "FAILED: ROM IPC timeout"); goto cleanup;
         }
+        stage("dsp: rom ipc ok");
         wr32(dsp, IPC_HIPCIDA, rd32(dsp, IPC_HIPCIDA) | IPC_DONE);
 
         // Power down cores 1-3, enable IPC interrupts
@@ -1084,7 +1138,10 @@ bool RedrixSOFAudioDevice::initDSP() {
               if ((rd32(dsp, ROM_STATUS) & 0xFFFFFF) == FSR_INIT_DONE) { ok = true; break; }
               IOSleep(1);
           }
-          if (!ok) { setProperty("Status", "FAILED: INIT_DONE timeout"); goto cleanup; }
+          if (!ok) { { char b[96]; snprintf(b, sizeof(b), "dsp: FAILED init_done timeout rom=0x%x",
+                        rd32(dsp, ROM_STATUS) & 0xFFFFFF); stage(b); }
+                     setProperty("Status", "FAILED: INIT_DONE timeout"); goto cleanup; }
+          stage("dsp: init_done ok");
         }
         wr32(hda, HDA_INTCTL, rd32(hda, HDA_INTCTL) | (1U << 31) | (1U << 30) | (1U << sIdx));
         wr8(hda, sd + SD_REG_STS, 0x1C);
@@ -1098,6 +1155,8 @@ bool RedrixSOFAudioDevice::initDSP() {
               IOSleep(1);
           }
           setProperty("FW-Entered", fwLoaded ? "OK" : "TIMEOUT");
+          { char b[80]; snprintf(b, sizeof(b), "dsp: fw entered=%d rom=0x%x",
+                (int)fwLoaded, romSt); stage(b); }
         }
 
         // Stop code loader DMA
@@ -1114,6 +1173,7 @@ bool RedrixSOFAudioDevice::initDSP() {
               IOSleep(1);
           }
           setProperty("FW-Ready", ready ? "OK" : "TIMEOUT");
+          stage(ready ? "dsp: fw ready" : "dsp: FAILED fw ready timeout");
         }
 
         if (dspLen >= MBOX_UPLINK + 256) {
@@ -1313,7 +1373,8 @@ bool RedrixSOFAudioDevice::initDSP() {
                   countIpc(sendIpc(&dc, (UInt32)sizeof(dc))); }
 
                 { char r[32]; snprintf(r, sizeof(r), "%d OK, %d FAIL", ipcOk, ipcFail);
-                  setProperty("Topology", r); }
+                  setProperty("Topology", r); stage(r); }
+                stage("dsp: topology sent");
 
 
                 // PM_CTX_RESTORE — Linux sends this between PIPE_COMPLETE and PCM_PARAMS
@@ -1321,7 +1382,7 @@ bool RedrixSOFAudioDevice::initDSP() {
                 { UInt32 pm[3] = {12, 0x40020000, 0};
                   UInt32 pmr = sendIpc(pm, 12);
                   char pmstr[32]; snprintf(pmstr, sizeof(pmstr), "PM_RESTORE=%u", pmr);
-                  setProperty("PM", pmstr);
+                  setProperty("PM", pmstr); stage(pmstr);
                 }
 
                 // Save hardware state
@@ -1397,13 +1458,17 @@ bool RedrixSOFAudioDevice::initDSP() {
                 initRT5682S();
                 rt5682sHeadphonePower(false);     // start with the HP amp muted/off
                 initMax98390();
+                stage("dsp: codecs done");
 
                 // PCM_PARAMS will be sent in startPlayback() — NOT here.
                 // Sending it twice causes firmware to reject the second one.
                 setProperty("Status", "Ready for UserClient");
+                stage("dsp: ready for userclient");
 
             done_inner: ;
             } else {
+                { char b[96]; snprintf(b, sizeof(b), "dsp: uplink not FW_READY sz=%u cmd=0x%08x",
+                      hSz, hCmd); stage(b); }
                 wr32(dsp, IPC_HIPCTDR, rd32(dsp, IPC_HIPCTDR) | IPC_BUSY);
                 wr32(dsp, IPC_HIPCTDA, IPC_DONE);
             }
@@ -1420,6 +1485,7 @@ bool RedrixSOFAudioDevice::initDSP() {
     }
 
 done:
+    stage(hwReady ? "dsp: exit ready" : "dsp: exit NOT ready");
     return hwReady;
 }
 

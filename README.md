@@ -24,7 +24,7 @@ Code complete for the first bring-up, pending the first boot on the Redrix
 - [x] Alder Lake PCI ids (`8086:51c8` audio, LPSS I2C0 `8086:51e8`)
 - [x] `sof-adl.ri` firmware embedded (community build, ABI 3.22.1, version 2:2:0-57864)
 - [x] IPC3 topology + DAI-config rebuilt from the kernel wire structs
-      (`SofIpc.hpp`, 236-byte `sof_ipc_dai_config`, union at offset 52)
+      (`SofIpc.hpp`, 216-byte `sof_ipc_dai_config`, union at offset 52)
 - [x] **RT5682S** codec init + jack detect (the C1030 used the older RT5682)
 - [x] **4x MAX98390** smart speaker amps over I2C (SSP1, 4-slot TDM, 32 bit)
 - [x] speaker / headphone pipeline selection + jack hot-swap + soft-mute
@@ -74,8 +74,8 @@ make -C tests/host       # IPC struct/offset checks + codec tables + kext syntax
 sh tests/host/syntax-check.sh
 ```
 `tests/host` compiles `kext/RedrixSOFAudio/SofIpc.hpp` / `RedrixCodecs.hpp` on the
-host, asserts the SOF IPC3 struct sizes and field offsets (236-byte
-`sof_ipc_dai_config`, union @ 52, `mclk_rate` @ union+12, ...) and syntax-checks
+host, asserts the SOF IPC3 struct sizes and field offsets (216-byte
+`sof_ipc_dai_config`, union @ 52, `mclk_rate` @ union+8, ...) and syntax-checks
 the kext `.cpp` against a minimal IOKit stub.
 
 Prebuilt binaries are attached to each GitHub **Release**.
@@ -124,7 +124,7 @@ source cite the exact upstream Linux register values and sequences they came fro
 
 ## Credits
 
-- **Sound Open Firmware (SOF)** — the DSP firmware (`sof-cml.ri`), © Intel, BSD-3-Clause.
+- **Sound Open Firmware (SOF)** — the DSP firmware (`sof-adl.ri`), © Intel, BSD-3-Clause.
 - **Apple** — the HAL plugin derives from Apple's *NullAudio* AudioServerPlugIn sample.
 - The Linux kernel SOF and codec drivers, used as the authoritative reference for
   register values and the SOF IPC wire format.
@@ -133,6 +133,6 @@ source cite the exact upstream Linux register values and sequences they came fro
 
 - Original project code: **BSD-3-Clause** (see [`LICENSE`](LICENSE)).
 - `plugin/RedrixSOFAudioPlugin.c`: Apple sample-code license (header in the file).
-- `kext/RedrixSOFAudio/Firmware/sof-cml.ri`: BSD-3-Clause (see [`LICENSE.sof`](LICENSE.sof)).
+- `kext/RedrixSOFAudio/Firmware/sof-adl.ri`: BSD-3-Clause (see [`LICENSE.sof`](LICENSE.sof)).
 
 See [`NOTICE`](NOTICE) for full attributions.

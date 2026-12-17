@@ -12,9 +12,9 @@ components, each under its own license:
    license, reproduced verbatim at the top of that file.
    Copyright (C) 2013 Apple Inc. All Rights Reserved.
 
-2. Sound Open Firmware (SOF) — Intel Comet Lake DSP firmware
-   File: kext/RedrixSOFAudio/Firmware/sof-cml.ri
-   Intel Sound Open Firmware binary for Comet Lake, redistributed from
+2. Sound Open Firmware (SOF) — Intel Alder Lake DSP firmware
+   File: kext/RedrixSOFAudio/Firmware/sof-adl.ri
+   Intel Sound Open Firmware binary for Alder Lake (community build), redistributed from
    the linux-firmware project. This binary is embedded into the compiled
    kext (see kext/RedrixSOFAudio/sof_firmware_embed.s).
    Licensed BSD-3-Clause. Full text: LICENSE.sof
@@ -24,5 +24,5 @@ components, each under its own license:
 3. Hardware register / protocol references
    Comments in the source attribute specific register values and SOF IPC /
    topology wire-format values to the upstream Linux kernel drivers
-   (e.g. sound/soc/codecs/rt5682.c, sound/soc/sof/...). These are factual
+   (e.g. sound/soc/codecs/rt5682s.c, max98390.c, sound/soc/sof/...). These are factual
    descriptions of the hardware and the SOF ABI, not copied code.
