@@ -137,6 +137,7 @@ static const struct RedrixRegVal rt5682s_calib_post[] = {
 #define MAX98390_REG_PCM_CH_SRC_1              0x2021
 #define MAX98390_REG_PCM_CH_SRC_2              0x2022
 #define MAX98390_REG_PCM_MODE_CFG              0x2024
+#define MAX98390_REG_PCM_MASTER_MODE           0x2025
 #define MAX98390_REG_PCM_CLK_SETUP             0x2026
 #define MAX98390_REG_PCM_SR_SETUP              0x2027
 #define MAX98390_REG_AMP_EN                    0x203A
@@ -158,6 +159,14 @@ static const struct RedrixRegVal rt5682s_calib_post[] = {
 #define MAX98390_GLOBAL_EN_MASK     0x01
 #define MAX98390_CHANSZ_MASK        (0x3 << 6)
 #define MAX98390_CHANSZ_32          (0x3 << 6)
+// PCM interface format (PCM_MODE_CFG bits 5:3, max98390.h FORMAT_SHIFT = 3).
+// SSP1-Codec link is DSP_B -> TDM_MODE0; reset default is FORMAT=0 (I2S),
+// which decodes nothing from a DSP_B 4-slot TDM stream.
+#define MAX98390_FORMAT_MASK        (0x7 << 3)
+#define MAX98390_FORMAT_TDM_MODE0   (0x3 << 3)   // SND_SOC_DAIFMT_DSP_B
+// PCM_MASTER_MODE bits 1:0: 0 = slave (BCLK/LRCLK consumer, CBC_CFC)
+#define MAX98390_MASTER_MODE_MASK   0x03
+#define MAX98390_MASTER_MODE_SLAVE  0x00
 #define MAX98390_SR_MASK            0x0F
 #define MAX98390_SR_48000           0x08
 #define MAX98390_BSEL_MASK          0x0F

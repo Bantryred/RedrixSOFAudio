@@ -860,6 +860,15 @@ bool RedrixSOFAudioDevice::initMax98390() {
                            (UInt8)MAX98390_SR_48000);
         max98390UpdateBits(a, MAX98390_REG_PCM_CLK_SETUP, (UInt8)MAX98390_BSEL_MASK,
                            (UInt8)MAX98390_BSEL_128BCLK);
+        // --- max98390_dai_set_fmt(): link is DSP_B + codec consumer (CBC_CFC) ---
+        // FORMAT = TDM_MODE0; the reset default is FORMAT 0 (I2S), which decodes
+        // nothing from the SSP1 DSP_B 4-slot TDM stream -> no sound (the
+        // max98390_dai_set_fmt() port was missing).  BCLK edge stays normal
+        // (NB_NF, bit 2 = 0), PCM_MASTER_MODE = slave (was already 0 at reset).
+        max98390UpdateBits(a, MAX98390_REG_PCM_MODE_CFG, (UInt8)MAX98390_FORMAT_MASK,
+                           (UInt8)MAX98390_FORMAT_TDM_MODE0);
+        max98390UpdateBits(a, MAX98390_REG_PCM_MASTER_MODE, (UInt8)MAX98390_MASTER_MODE_MASK,
+                           (UInt8)MAX98390_MASTER_MODE_SLAVE);
         // RX slots: every amp receives slots 0+1 (rx_mask 0x3)
         max98390UpdateBits(a, MAX98390_REG_PCM_RX_EN_A, 0xFF, (UInt8)MAX98390_TDM_RX_MASK);
         max98390UpdateBits(a, MAX98390_REG_PCM_RX_EN_B, 0xFF, 0x00);
