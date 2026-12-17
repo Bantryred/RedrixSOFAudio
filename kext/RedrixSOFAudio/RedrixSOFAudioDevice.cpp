@@ -715,6 +715,16 @@ bool RedrixSOFAudioDevice::initRT5682S() {
     rt5682sInitJackDetect();
     rt5682sInitDai();
 
+    // Jack-detect read-back diagnostic (what actually landed in the codec):
+    //   CBJ_CTRL_1 @0x10, CBJ_CTRL_2 @0x11, IRQ_CTRL_2 @0xB7, AJD1_CTRL @0xF0
+    //   expected: CBJ1 bits 15,12,1 set (0x9002-ish), CBJ2 EXT_JD_SRC=4,
+    //   IRQ2 JD1_EN=1 (0x8000), AJD1 bit4 (JDH_RS) = 1 when nothing is plugged.
+    { char d[96];
+      snprintf(d, sizeof(d), "CBJ1=0x%04x CBJ2=0x%04x IRQ2=0x%04x AJD1=0x%04x",
+               i2cRead16(RT5682S_REG_CBJ_CTRL_1), i2cRead16(RT5682S_REG_CBJ_CTRL_2),
+               i2cRead16(RT5682S_REG_IRQ_CTRL_2), i2cRead16(RT5682S_REG_AJD1_CTRL));
+      setProperty("RT5682-JD", d); }
+
     // output routing: DAC1 MIX DAC1 switches on, DAC L1/R1 source = DAC1
     rt5682sUpdateBits(RT5682S_REG_AD_DA_MIXER, 0x4000 | 0x0040, 0x4000 | 0x0040);
     rt5682sUpdateBits(RT5682S_REG_A_DAC1_MUX, 0x0011, 0x0011);
@@ -1722,6 +1732,8 @@ void RedrixSOFAudioDevice::jackPoll(IOTimerEventSource *sender) {
     if (!hwReady || !i2cBase) goto reschedule;
     {
         UInt16 ajd1 = i2cRead16(RT5682S_REG_AJD1_CTRL);
+        // Raw polled value for diagnostics (bit 4 = JDH_RS: 1 = nothing plugged)
+        { char d[16]; snprintf(d, sizeof(d), "0x%04x", ajd1); setProperty("AJD1", d); }
         bool hpIn = (ajd1 & 0x0010) == 0;   // RT5682S JDH_RS_MASK: 0 = jack inserted
 
         if (isPlaying && hpIn != lastJackState) {
@@ -1846,6 +1858,7 @@ IOReturn RedrixSOFAudioDevice::startPlaybackGated() {
     if (i2cBase) {
         UInt16 ajd1 = i2cRead16(RT5682S_REG_AJD1_CTRL);
         useHeadphone = (ajd1 & 0x0010) == 0;  // bit 4 LOW = jack inserted
+        lastJackState = useHeadphone;         // keep jackPoll in sync with our choice
         setProperty("Output", useHeadphone ? "Headphone" : "Speaker");
     }
     UInt32 activeHost = useHeadphone ? PIPE_HP_HOST : PIPE_SPK_HOST;
