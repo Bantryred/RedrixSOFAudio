@@ -9,7 +9,8 @@ CXX      ?= g++
 CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter
 TARGET    = test_ipc
 
-all: $(TARGET) check
+all: check
+	$(CXX) $(CXXFLAGS) -o $(TARGET) test_ipc.cpp
 	./$(TARGET)
 
 $(TARGET): test_ipc.cpp ../../kext/RedrixSOFAudio/SofIpc.hpp ../../kext/RedrixSOFAudio/RedrixCodecs.hpp
