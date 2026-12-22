@@ -1,6 +1,9 @@
 RedrixSOFAudio
-Copyright (c) 2026 DexterSLamb
+Copyright (c) 2026 BantryRed
 Licensed under BSD-3-Clause (see LICENSE).
+
+RedrixSOFAudio is a port of CmlSOFAudio (HP C1030, Comet Lake, Copyright (c) 2026
+DexterSLamb) to the HP Elite Dragonfly Chromebook (Redrix, Alder Lake).
 
 This product includes and/or is derived from the following third-party
 components, each under its own license:

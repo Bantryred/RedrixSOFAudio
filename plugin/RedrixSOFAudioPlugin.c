@@ -1,6 +1,6 @@
 /* RedrixSOFAudioPlugin.c — CoreAudio AudioServerPlugIn (HAL) for RedrixSOFAudio.
  *
- * Part of the RedrixSOFAudio project — https://github.com/DexterSLamb/RedrixSOFAudio
+ * Part of the RedrixSOFAudio project — https://github.com/BantryRed/RedrixSOFAudio
  * Project code: BSD-3-Clause (see LICENSE). This file is derived from Apple's
  * "NullAudio" AudioServerPlugIn sample and remains under Apple's sample-code
  * license, reproduced verbatim below. See NOTICE for attributions.
