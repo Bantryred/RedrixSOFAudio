@@ -137,6 +137,6 @@ source cite the exact upstream Linux register values and sequences they came fro
 
 - Original project code: **BSD-3-Clause** (see [`LICENSE`](LICENSE)).
 - `plugin/RedrixSOFAudioPlugin.c`: Apple sample-code license (header in the file).
-- `kext/RedrixSOFAudio/Firmware/sof-adl.ri`: BSD-3-Clause (see [`LICENSE.sof`](LICENSE.sof)).
+- `kext/RedrixSOFAudio/Firmware/sof-adl.ri`: BSD-3-Clause (see [`docs/sof-firmware-licence.txt`](docs/sof-firmware-licence.txt)).
 
 See [`NOTICE`](NOTICE) for full attributions.

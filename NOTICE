@@ -20,7 +20,7 @@ components, each under its own license:
    Intel Sound Open Firmware binary for Alder Lake (community build), redistributed from
    the linux-firmware project. This binary is embedded into the compiled
    kext (see kext/RedrixSOFAudio/sof_firmware_embed.s).
-   Licensed BSD-3-Clause. Full text: LICENSE.sof
+   Licensed BSD-3-Clause. Full text: docs/sof-firmware-licence.txt
    Copyright (c) 2016 Intel Corporation. Copyright 2020 NXP.
    Upstream: https://github.com/thesofproject/sof
 
