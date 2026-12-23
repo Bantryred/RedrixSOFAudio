@@ -4,6 +4,10 @@
 
 # RedrixSOFAudio
 
+> **⬇️ Download (prebuilt):** [**Releases → latest**](https://github.com/Bantryred/RedrixSOFAudio/releases/latest)
+> — `RedrixSOFAudio-1.1.5.zip` with `RedrixSOFAudio.kext`, `RedrixSOFAudioPlugin.driver` and `install.sh`.
+> Building from source below works too.
+
 A macOS audio driver for the **HP Elite Dragonfly Chromebook** (codename
 *Redrix*, Intel Alder Lake) running as a Hackintosh. It is a port of
 [CmlSOFAudio](https://github.com/DexterSLamb/CmlSOFAudio) (HP C1030, Comet Lake)
